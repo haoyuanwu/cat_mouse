@@ -15,6 +15,7 @@ use tiny_skia::{
 pub const WIDTH: f32 = 760.;
 pub const HEIGHT: f32 = 544.;
 pub const CLOSE: u16 = 802;
+pub const QUICK_MENU: u16 = 803;
 const LOOK: u16 = 800;
 const BEHAVIOR: u16 = 801;
 const ALPHA_SLIDER: u16 = 810;
@@ -241,8 +242,8 @@ impl Page {
                 pix
             })
             .collect();
-        let mut ball = Pixmap::new(132, 132).unwrap();
-        art::yarn(&mut ball, 0.);
+        let mut ball = Pixmap::new(80, 80).unwrap();
+        art::yarn(&mut ball, Default::default());
         Self {
             prefs,
             hidden,
@@ -621,7 +622,6 @@ impl Page {
             n,
             self.prefs.opacity as f32 / 100.,
         );
-        b.picture(&self.ball, 177., 225., 59., 1.);
         b.label(
             0.,
             327.,
@@ -663,7 +663,17 @@ impl Page {
                 Align::Center,
             );
         }
-        b.box_fill(27., 473., 218., 1., 0., 0xDBD6F1);
+        b.box_fill(27., 438., 218., 1., 0., 0xDBD6F1);
+        self.toggle(
+            b,
+            TOY,
+            27.,
+            463.,
+            218.,
+            "丢个毛线球",
+            self.prefs.desktop_yarn,
+        );
+        b.picture(&self.ball, 102., 446., 34., 1.);
         self.toggle(b, HIDE, 27., 508., 218., "桌面跟随", !self.hidden);
     }
     pub fn draw(&mut self, scale: f32) -> Drawing {
@@ -709,6 +719,23 @@ impl Page {
             },
             Align::Left,
         );
+        if cfg!(windows) {
+            self.register(QUICK_MENU, 408., 489., 92., 38.);
+            b.label(
+                414.,
+                508.,
+                86.,
+                "快捷菜单",
+                13.,
+                false,
+                if self.selected(QUICK_MENU) {
+                    PURPLE
+                } else {
+                    SOFT
+                },
+                Align::Left,
+            );
+        }
         self.register(CLOSE, 632., 489., 96., 38.);
         b.box_fill(
             632.,

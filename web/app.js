@@ -30,7 +30,7 @@
         ['左键',8,0,.2,[8],'左键拍地'],
         ['右键',9,0,.2,[9],'右键拍地，或长按屏幕'],
         ['中键',10,0,.2,[10],'按下滚轮，或三指轻点，双爪拍地'],
-        ['拖毛线球',13,1,.45,[13],'拖动毛线球，松手抛出'],
+        ['毛线球',16,1,.45,[13],'显示或收起毛线球。点击弹出，按住拖动，甩手抛出'],
         ['加载',4,0,.38,[4],'按 L 键'],
         ['滚动',15,0,.51,[15],'滚轮控制翻滚，移动鼠标可以带着猫一起滚'],
         ['音量',14,0,.32,[14],'调整音量或按 V 键'],
@@ -119,9 +119,9 @@
         canvasSize=clamp(Math.round(spriteSize*Math.min(devicePixelRatio,1.45)),112,510);
         core.resize(w,h,spriteSize,cfg.speed,+cfg.calm);
         pet.style.width=pet.style.height=spriteSize+'px';
-        const ballSize=Math.round(core.prop(8)*3.05);
+        const ballSize=Math.round(core.prop(8)*core.prop(13));
         ball.style.width=ball.style.height=ballSize+'px';
-        render(ball.firstElementChild,0,0,0,0,Math.max(90,ballSize*2),8);
+        render(ball.firstElementChild,0,0,0,core.prop(7),Math.max(90,ballSize*2),8);
         arrangeNotes();
     }
     function drawDock(i,animated=false,t=0){
@@ -192,10 +192,15 @@
     const coords=e=>{const r=arena.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];};
     function move(e){const [x,y]=coords(e);core.point(x,y,+(e.pointerType!=='touch' && (e.buttons&1)!==0 && e.type!=='pointerdown'));}
     function finish(e){
-        call(8);
         if(e.pointerType==='touch')touches.delete(e.pointerId);
         clearTimeout(holdTimer);
-        if(e.pointerId===pointer){call(4);pointer=null;ball.classList.remove('dragging');}
+        if(e.pointerId===pointer){
+            if(e.type==='pointerup'){
+                core.point(...coords(e),1);
+                call(4);
+            }else call(11);
+            pointer=null;ball.classList.remove('dragging');
+        }else if(pointer===null)call(8);
     }
     arena.addEventListener('pointerdown',e=>{
         if(e.target.closest('.note'))return;
@@ -204,7 +209,9 @@
             if(touches.size>=2){tap=null;clearTimeout(holdTimer);if(touches.size===3)call(0,1);return;}
         }
         move(e);
-        if(e.target===ball){
+        if(core.prop(17)){
+            if(e.button===2){call(6);return;}
+            if(e.button!==0)return;
             e.preventDefault();pointer=e.pointerId;ball.setPointerCapture(pointer);call(3);return;
         }
         if(e.pointerType==='touch'){
@@ -241,17 +248,21 @@
         if(e.ctrlKey||e.metaKey)return;
         e.preventDefault();core.wheel2(e.deltaX||0,e.deltaY||0);
     },{passive:false});
-    window.addEventListener('blur',()=>{if(pointer!==null)call(4);call(11);pointer=null;touches.clear();clearTimeout(holdTimer);});
+    window.addEventListener('blur',()=>{call(11);pointer=null;touches.clear();clearTimeout(holdTimer);});
     function drawPlay(dt,now){
         const cue=core.step(dt);if(cue)sound(cue);
         const x=core.prop(0),y=core.prop(1),c=core.prop(2),d=core.prop(3),f=core.prop(4);
+        pet.style.zIndex=String(core.prop(16));
         pet.style.transform='translate3d('+Math.round(x-spriteSize*.5)+'px,'+Math.round(y-spriteSize*.5)+'px,0)';
         // Live joint interpolation happens inside the same motion engine as the native host.
         render(pet,cfg.cat,c,d,f,canvasSize,512+core.prop(12)*1024);
-        const bw=core.prop(8)*3.05;
-        ball.style.transform='translate3d('+Math.round(core.prop(5)-bw*.44)+'px,'+Math.round(core.prop(6)-bw*.49)+'px,0)';
-        ball.firstElementChild.style.transform='rotate('+core.prop(7)+'rad)';
-        const which=moves.findIndex(m=>m[4].includes(c));
+        ball.hidden=!core.prop(14);
+        if(!ball.hidden){
+            const bw=Math.round(core.prop(8)*core.prop(13));
+            ball.style.transform='translate3d('+Math.round(core.prop(5)-bw*.5)+'px,'+Math.round(core.prop(6)-bw*.5)+'px,0)';
+            render(ball.firstElementChild,0,0,0,core.prop(7),Math.max(90,bw*2),8);
+        }
+        const which=core.prop(15)?4:moves.findIndex(m=>m[4].includes(c));
         if(which!==active){
             if(active>=0)dock.children[active].classList.remove('on');
             if(which>=0)dock.children[which].classList.add('on');

@@ -1,5 +1,6 @@
 //! AppKit host. The cat and cursor decoration use small, non-activating, click-through panels.
 //! Only mouse events are observed. No event is suppressed or synthesized.
+mod fullscreen;
 mod preferences;
 use super::*;
 use block2::RcBlock;
@@ -30,7 +31,7 @@ thread_local! {
 struct Events {
     key: u16,
     press: Option<u8>,
-    grab: bool,
+    grab: Option<Point>,
     release: bool,
     wheel: f32,
     wheel_x: f32,
@@ -80,18 +81,21 @@ fn read_pointer() -> Point {
     let p = NSEvent::mouseLocation();
     pt(p.x as f32, -p.y as f32)
 }
+fn screen_bounds(s: &NSScreen) -> Bounds {
+    let f = s.frame();
+    Bounds {
+        left: f.origin.x as f32,
+        top: -(f.origin.y + f.size.height) as f32,
+        right: (f.origin.x + f.size.width) as f32,
+        bottom: -f.origin.y as f32,
+    }
+}
 fn monitor(mtm: MainThreadMarker, p: Point) -> Option<(Bounds, f32)> {
     let screens = NSScreen::screens(mtm);
     let mut first = None;
     for i in 0..screens.count() {
         let s = screens.objectAtIndex(i);
-        let f = s.frame();
-        let bounds = Bounds {
-            left: f.origin.x as f32,
-            top: -(f.origin.y + f.size.height) as f32,
-            right: (f.origin.x + f.size.width) as f32,
-            bottom: -f.origin.y as f32,
-        };
+        let bounds = screen_bounds(&s);
         let pair = (bounds, s.backingScaleFactor() as f32);
         if i == 0 {
             first = Some(pair);
@@ -166,12 +170,6 @@ impl Panel {
         win.setIgnoresMouseEvents(pass);
         win.setExcludedFromWindowsMenu(true);
         win.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        win.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::FullScreenAuxiliary,
-        );
         win.setLevel(if pass { 3 } else { 4 });
         let view = NSImageView::initWithFrame(NSImageView::alloc(mtm), frame);
         view.setWantsLayer(true);
@@ -184,6 +182,19 @@ impl Panel {
             origin: NSPoint::new(0., 0.),
             alpha: 1.,
         }
+    }
+    fn set_fullscreen_policy(&self, hide: bool) {
+        let policy = if hide {
+            NSWindowCollectionBehavior::FullScreenNone
+        } else {
+            NSWindowCollectionBehavior::FullScreenAuxiliary
+        };
+        self.win.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | policy,
+        );
     }
     fn show(&mut self, pos: Point, pts: f32, pixels: u32, bytes: Option<&[u8]>, alpha: f64) {
         let x = (pos.x - pts * 0.5) as f64;
@@ -311,7 +322,7 @@ impl Listeners {
             let e = unsafe { event.as_ref() };
             if e.windowNumber() == toy {
                 match e.r#type() {
-                    NSEventType::LeftMouseDown => post(|q| q.grab = true),
+                    NSEventType::LeftMouseDown => post(|q| q.grab = Some(read_pointer())),
                     NSEventType::LeftMouseUp => post(|q| q.release = true),
                     NSEventType::RightMouseDown => post(|q| q.hide_ball = true),
                     _ => {}
@@ -352,18 +363,19 @@ struct Host {
     yarn_px: u32,
     stage: Stage,
     cache: Cache,
-    last: Option<(Frame, u32)>,
+    last: Option<(Frame, u32, art::Composition)>,
     ball: Pixmap,
-    angle: f32,
+    winding: Option<YarnFrame>,
+    toy_backing: f32,
     audio: Vec<Option<Retained<NSSound>>>,
     buttons: usize,
+    ignore_held: bool,
     last_time: Instant,
     next_check: Instant,
     backing: f32,
     suppressed: bool,
     settings: preferences::Window,
     inside_settings: bool,
-    dragging_file: bool,
 }
 impl Host {
     fn new(mtm: MainThreadMarker, app: Retained<NSApplication>) -> ResultOf<Self> {
@@ -376,7 +388,10 @@ impl Host {
         let cat = Panel::new(mtm, true);
         let toy = Panel::new(mtm, false);
         let decoration = Panel::new(mtm, true);
-        decoration.win.setLevel(5);
+        decoration.win.setLevel(6);
+        for panel in [&cat, &toy, &decoration] {
+            panel.set_fullscreen_policy(stage.prefs.hide_fullscreen);
+        }
         let actions: Retained<Actions> = unsafe { objc2::msg_send![Actions::alloc(mtm), init] };
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
         let button = status.button(mtm).ok_or("无法添加菜单栏图标")?;
@@ -410,16 +425,17 @@ impl Host {
             cache: Cache::default(),
             last: None,
             ball: Pixmap::new(80, 80).unwrap(),
-            angle: f32::NAN,
+            winding: None,
+            toy_backing: backing,
             audio: (0..4).map(|_| None).collect(),
             buttons: 0,
+            ignore_held: false,
             last_time: now,
             next_check: now,
             backing,
             suppressed: false,
             settings,
             inside_settings: false,
-            dragging_file: false,
         })
     }
     fn schedule(&mut self, ms: u32) {
@@ -489,6 +505,11 @@ impl Host {
                 let prev = self.stage.prefs.clone();
                 self.stage.command(key, p);
                 if prev != self.stage.prefs {
+                    if prev.hide_fullscreen != self.stage.prefs.hide_fullscreen {
+                        for panel in [&self.cat, &self.toy, &self.decoration] {
+                            panel.set_fullscreen_policy(self.stage.prefs.hide_fullscreen);
+                        }
+                    }
                     if prev.cat != self.stage.prefs.cat {
                         self.cache.clear();
                     }
@@ -509,6 +530,31 @@ impl Host {
             }
         }
     }
+    fn draw_toy(&mut self, p: Point) {
+        let s = &self.stage;
+        if !s.toy.visible {
+            self.toy.hide();
+            return;
+        }
+        let size = s.toy_radius() * YARN_CANVAS;
+        let n = (size * self.toy_backing).round() as u32;
+        let ball = if self.winding != Some(s.toy.frame) || self.ball.width() != n {
+            if self.ball.width() != n {
+                self.ball = Pixmap::new(n, n).unwrap();
+            }
+            self.winding = Some(s.toy.frame);
+            art::yarn(&mut self.ball, s.toy.frame);
+            Some(self.ball.data())
+        } else {
+            None
+        };
+        let gap = (p - s.toy.pos).len() / s.toy_radius();
+        let pass = !s.toy.held && (1.04..2.4).contains(&gap);
+        if self.toy.win.ignoresMouseEvents() != pass {
+            self.toy.win.setIgnoresMouseEvents(pass);
+        }
+        self.toy.show(s.toy.pos, size, n, ball, 1.);
+    }
     fn frame(&mut self) {
         let q = EVENTS.with(Cell::take);
         if q.key == EXIT {
@@ -524,12 +570,17 @@ impl Host {
         if q.key != 0 {
             self.handle_menu(q.key, p);
         }
+        if q.hide_ball && self.stage.toy.visible {
+            self.handle_menu(TOY, p);
+        }
         let playing = self.settings.render();
-        let inside = self.settings.contains(p);
+        let inside = !self.stage.pet.primary_down()
+            && !self.stage.toy.held
+            && q.grab.is_none()
+            && self.settings.contains(p);
         if inside != self.inside_settings {
             if inside {
                 self.stage.pet.release_at(p, true);
-                self.stage.release();
             } else {
                 self.stage.pet.reset(p);
                 self.stage.align(p);
@@ -543,6 +594,7 @@ impl Host {
         self.last_time = now;
         let b = self.stage.bounds;
         if now >= self.next_check
+            || (self.suppressed && self.interval >= 200)
             || p.x < b.left
             || p.x >= b.right
             || p.y < b.top
@@ -554,114 +606,127 @@ impl Host {
                 if rect.left != b.left || rect.top != b.top {
                     self.stage.reset_screen(p);
                 }
+                if self.stage.toy.held {
+                    self.toy_backing = dpi;
+                    self.stage.set_toy_screen(rect, 1.);
+                } else if self.stage.prefs.desktop_yarn {
+                    if let Some((area, scale)) = monitor(self.mtm, self.stage.toy.pos) {
+                        self.toy_backing = scale;
+                        self.stage.set_toy_screen(area, 1.);
+                    }
+                }
             }
-            let flags = self.app.currentSystemPresentationOptions();
-            self.suppressed = self.stage.prefs.hide_fullscreen
-                && flags.intersects(
-                    NSApplicationPresentationOptions::FullScreen
-                        | NSApplicationPresentationOptions::HideMenuBar,
-                );
-            self.next_check = now + Duration::from_millis(375);
+            let visibility = fullscreen::detect(self.mtm, &self.stage, &self.app);
+            visibility.apply(&mut self.stage);
+            self.suppressed = visibility.hide_cat;
+            self.next_check = now + Duration::from_millis(200);
         }
         if self.stage.hidden || self.suppressed {
-            if self.interval != 400 {
-                self.stage.release();
-                self.listeners = None;
+            if self.listeners.take().is_some() {
+                self.stage.cancel_grab();
                 self.cat.hide();
                 self.toy.hide();
                 self.decoration.hide();
                 self.silence();
             }
-            self.schedule(if playing { 16 } else { 400 });
+            self.schedule(if playing {
+                16
+            } else if self.suppressed {
+                200
+            } else {
+                400
+            });
             return;
         } else if self.listeners.is_none() {
+            self.buttons = NSEvent::pressedMouseButtons();
+            self.ignore_held = self.buttons & 1 != 0;
             self.listeners = Some(Listeners::register(self.toy.win.windowNumber()));
             self.stage.pet.reset(p);
             self.stage.align(p);
         }
         if inside {
             self.cat.hide();
-            self.toy.hide();
             self.decoration.hide();
-            self.schedule(if playing { 16 } else { 50 });
+            self.stage.tick_toy(dt, p);
+            self.draw_toy(p);
+            self.schedule(if playing || self.stage.toy.active() {
+                16
+            } else {
+                50
+            });
             return;
         }
         let down = NSEvent::pressedMouseButtons();
         let s = &mut self.stage;
         s.size = s.prefs.pixels(1.) as f32;
-        if q.hide_ball && s.toy.visible {
-            s.command(TOY, p);
-            self.status
-                .setMenu(Some(&make_menu(self.mtm, &s.menu(), &self.actions)));
+        if let Some(origin) = q.grab {
+            s.grab(origin);
         }
-        if q.grab {
-            s.grab(p);
+        let on_toy = s.toy.held || q.hide_ball;
+        if s.toy.held && (q.release || (q.grab.is_none() && down & 1 == 0)) {
+            s.release_toy(p, dt);
         }
-        if q.release || (s.toy.held && down & 1 == 0) {
-            s.release();
-        }
-        if let Some(key) = q.press {
-            s.press_btn(key, p);
-        } else if self.listeners.as_ref().is_some_and(|m| m.global.is_none()) {
-            let changed = down & (!self.buttons);
-            if changed & 1 != 0 {
-                s.press_btn(0, p);
-            } else if changed & 2 != 0 {
-                s.press_btn(2, p);
-            } else if changed & 4 != 0 {
-                s.press_btn(1, p);
+        if !on_toy {
+            if let Some(key) = q.press {
+                s.press_btn(key, p);
+            } else if self.listeners.as_ref().is_some_and(|m| m.global.is_none()) {
+                let changed = down & (!self.buttons);
+                if changed & 1 != 0 {
+                    s.press_btn(0, p);
+                } else if changed & 2 != 0 {
+                    s.press_btn(2, p);
+                } else if changed & 4 != 0 {
+                    s.press_btn(1, p);
+                }
             }
-        }
-        if q.release {
-            s.lift_btn(p);
-        } else if self.listeners.as_ref().is_some_and(|m| m.global.is_none()) {
-            if (!down) & self.buttons & 1 != 0 {
+            if q.release {
                 s.lift_btn(p);
+            } else if self.listeners.as_ref().is_some_and(|m| m.global.is_none()) {
+                if (!down) & self.buttons & 1 != 0 {
+                    s.lift_btn(p);
+                }
             }
-        }
-        if q.wheel != 0. || q.wheel_x != 0. {
-            s.scroll2(q.wheel_x, q.wheel);
+            if q.wheel != 0. || q.wheel_x != 0. {
+                s.scroll2(q.wheel_x, q.wheel);
+            }
         }
         self.buttons = down;
-        let dt = if q.press.is_some() || q.wheel != 0. || q.wheel_x != 0. || q.key != 0 {
+        let dt = if q.grab.is_some()
+            || q.press.is_some()
+            || q.wheel != 0.
+            || q.wheel_x != 0.
+            || q.key != 0
+        {
             dt.min(0.016)
         } else {
             dt
         };
-        let held = !q.release && (q.press == Some(0) || down & 1 != 0);
+        self.ignore_held &= down & 1 != 0 && !q.release && q.press != Some(0);
+        let held = !self.ignore_held && !q.release && (q.press == Some(0) || down & 1 != 0);
         s.step(dt, p, held);
         let frame = s.pet.frame();
+        let scene = s.composition();
+        let old_layer = self.last.map(|(_, _, previous)| previous.layer);
         let px = s.prefs.pixels(self.backing);
-        let pixels = if self.last != Some((frame, px)) {
-            self.last = Some((frame, px));
-            Some(self.cache.get(frame, px))
+        let pixels = if self.last != Some((frame, px, scene)) {
+            self.last = Some((frame, px, scene));
+            Some(self.cache.composed(frame, px, scene))
         } else {
             None
         };
-        let dragging = frame.clip == Clip::Drag && down & 1 != 0 && !s.toy.held;
-        if dragging != self.dragging_file {
-            self.cat.win.setLevel(if dragging { 5 } else { 3 });
-            self.dragging_file = dragging;
+        if old_layer != Some(scene.layer) {
+            // Passive panels only. Keep the pointer decoration above the
+            // drag preview, and return to floating-window levels on release.
+            let level = match scene.layer {
+                art::CatLayer::Behind => NSFloatingWindowLevel,
+                art::CatLayer::InFront => NSFloatingWindowLevel + 2,
+                art::CatLayer::Dragging => NSScreenSaverWindowLevel - 2,
+            };
+            self.cat.win.setLevel(level);
+            self.decoration.win.setLevel((level + 1).max(6));
         }
         self.cat
             .show(s.pet.pos, s.size, px, pixels, s.prefs.opacity as f64 / 100.);
-        if s.toy.visible {
-            let size = s.toy_radius() * 3.;
-            let n = (size * self.backing).round() as u32;
-            let ball = if self.angle != s.toy.angle || self.ball.width() != n {
-                if self.ball.width() != n {
-                    self.ball = Pixmap::new(n, n).unwrap();
-                }
-                self.angle = s.toy.angle;
-                art::yarn(&mut self.ball, self.angle);
-                Some(self.ball.data())
-            } else {
-                None
-            };
-            self.toy.show(s.toy.pos, size, n, ball, 1.);
-        } else {
-            self.toy.hide();
-        }
         // A background app cannot reliably hide other apps’ cursors. Keep the real hotspot
         // unobstructed and place the optional winding beside it using a passive panel.
         if s.prefs.yarn_cursor {
@@ -691,6 +756,7 @@ impl Host {
         }
         let cue = s.pet.take_sound();
         let ms = s.wait_ms();
+        self.draw_toy(p);
         if let Some(cue) = cue {
             self.play(cue);
         }

@@ -2,7 +2,7 @@
 use mewstep_core::{
     art,
     motion::*,
-    stage::{Prefs, Stage},
+    stage::{Prefs, Stage, TOY},
 };
 use std::f32::consts::TAU;
 use std::{
@@ -15,7 +15,8 @@ const W: u32 = 1080;
 const H: u32 = 576;
 const SPRITE: u32 = 346;
 const FPS: u32 = 60;
-const SCENES: [(u8, u32, &str); 6] = [
+const SCENES: [(u8, u32, &str); 7] = [
+    (2, 354, "拖动毛线球，滚起来再拍一次"),
     (0, 240, "慢走、奔跑和转身"),
     (1, 205, "单击拍地，按住伸爪"),
     (2, 232, "拖动文件，跟着转身"),
@@ -27,6 +28,34 @@ fn line(c: u32) -> Paint<'static> {
     let mut brush = Paint::default();
     brush.set_color_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
     brush
+}
+fn arrow(p: &mut Pixmap, at: Point) {
+    let mut b = PathBuilder::new();
+    b.move_to(0., 0.);
+    for (x, y) in [
+        (0., 30.),
+        (7., 23.),
+        (13., 36.),
+        (19., 33.),
+        (13., 20.),
+        (24., 20.),
+    ] {
+        b.line_to(x, y);
+    }
+    b.close();
+    let path = b.finish().unwrap();
+    let transform = Transform::from_translate(at.x, at.y);
+    p.fill_path(&path, &line(0xFFFFFF), FillRule::Winding, transform, None);
+    p.stroke_path(
+        &path,
+        &line(0x342C4E),
+        &Stroke {
+            width: 2.2,
+            ..Default::default()
+        },
+        transform,
+        None,
+    );
 }
 fn paper(p: &mut Pixmap, at: Point) {
     let mut b = PathBuilder::new();
@@ -74,16 +103,23 @@ fn track(scene: usize, i: u32) -> (Point, bool) {
     let t = i as f32 / FPS as f32;
     match scene {
         0 => {
+            let out = smooth((t - 0.52) / 0.76);
+            let around = smooth((t - 1.15) / 0.69);
+            let x = 310. + 328. * out + 88. * around;
+            let y = 413. - 112. * out + 96. * around;
+            (pt(x, y), (22..126).contains(&i) || (145..151).contains(&i))
+        }
+        1 => {
             let x = 202. + 279. * t.min(1.25) + 340. * smooth((t - 1.25) / 0.64)
                 - 635. * smooth((t - 2.28) / 1.25);
             let y = 390. - 86. * smooth((t - 2.28) / 0.60) + 107. * smooth((t - 2.95) / 0.65);
             (pt(x, y), false)
         }
-        1 => (
+        2 => (
             pt(540., 393.),
             (18..22).contains(&i) || (78..83).contains(&i) || (127..178).contains(&i),
         ),
-        2 => {
+        3 => {
             let right = smooth((t - 0.53) / 0.90);
             let up = smooth((t - 1.32) / 0.60);
             let left = smooth((t - 1.84) / 0.76);
@@ -92,14 +128,14 @@ fn track(scene: usize, i: u32) -> (Point, bool) {
             let y = 434. - 139. * up + 124. * down_right;
             (pt(x, y), (21..200).contains(&i))
         }
-        3 => {
+        4 => {
             let outward = smooth((t - 0.83) / 0.93);
             let back = smooth((t - 2.02) / 1.02);
             let x = 412. + 336. * outward - 366. * back;
             let y = 412. - 78. * outward + 84. * back;
             (pt(x, y), false)
         }
-        4 => {
+        5 => {
             let f = ((t - 0.18) / 0.60).clamp(0., 1.);
             (
                 pt(
@@ -194,27 +230,64 @@ pub fn export(ffmpeg: &OsStr) {
         state.scale = 1.84;
         state.size = SPRITE as f32;
         state.align(track(j, 0).0);
+        let px = (state.toy_radius() * YARN_CANVAS).round() as u32;
+        let mut toy = Pixmap::new(px, px).unwrap();
+        if j == 0 {
+            state.command(TOY, track(j, 0).0);
+            state.toy.place(track(j, 0).0 + pt(26., -3.));
+        }
         let mut was_down = false;
+        let mut return_point = Point::default();
         for i in 0..frames {
-            let (p, down) = track(j, i);
-            if down && !was_down {
-                state.press_btn(0, p);
+            let (mut p, mut down) = track(j, i);
+            if j == 0 && i >= 165 {
+                // Reach the leading edge of the returning ball. Hold the
+                // click still and let the live impulse determine its path.
+                if i <= 187 {
+                    return_point = state.toy.pos - pt(0.66, 0.16) * state.toy_radius();
+                }
+                let reach = smooth((i as f32 - 165.) / 22.);
+                let settle = smooth((i as f32 - 204.) / 33.);
+                p = p.lerp(return_point, reach).lerp(pt(513., 416.), settle);
+                down = (187..191).contains(&i);
             }
-            if !down && was_down {
+            if j == 0 && down != was_down {
+                if down {
+                    state.grab(p);
+                } else {
+                    state.release_toy(p, 1. / FPS as f32);
+                }
+            } else if down && !was_down {
+                state.press_btn(0, p);
+            } else if !down && was_down {
                 state.lift_btn(p);
             }
-            if j == 3 && (17..199).contains(&i) && i % 6 == 0 {
+            if j == 4 && (17..199).contains(&i) && i % 6 == 0 {
                 state.scroll(if i < 108 { -120. } else { 120. });
             }
             state.step(1. / FPS as f32, p, down);
             was_down = down;
             screen.fill(Color::from_rgba8(242, 240, 251, 255));
-            if j == 2 {
+            if j == 3 {
                 paper(&mut screen, p + pt(0., 23.));
             }
-            art::draw(&mut cat, state.pet.frame(), false);
+            let scene = state.composition();
+            if state.toy.visible {
+                art::yarn(&mut toy, state.toy.frame);
+                if scene.layer != art::CatLayer::Behind {
+                    compose(&mut screen, &toy, state.toy.pos);
+                }
+            }
+            art::draw_composed(&mut cat, state.pet.frame(), false, scene);
             compose(&mut screen, &cat, state.pet.pos);
-            compose(&mut screen, &yarn, p);
+            if state.toy.visible {
+                if scene.layer == art::CatLayer::Behind {
+                    compose(&mut screen, &toy, state.toy.pos);
+                }
+                arrow(&mut screen, p);
+            } else {
+                compose(&mut screen, &yarn, p);
+            }
             let w = (W - 114) / SCENES.len() as u32;
             for k in 0..SCENES.len() as u32 {
                 let x = 50 + k * (w + 3);

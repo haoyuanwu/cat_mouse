@@ -43,6 +43,7 @@ pub struct Prefs {
     pub rest: u8,
     pub click_reactions: bool,
     pub yarn_cursor: bool,
+    pub desktop_yarn: bool,
     pub dizzy: bool,
 }
 impl Default for Prefs {
@@ -59,6 +60,7 @@ impl Default for Prefs {
             rest: 1,
             click_reactions: true,
             yarn_cursor: false,
+            desktop_yarn: false,
             dizzy: true,
         }
     }
@@ -81,6 +83,7 @@ impl Prefs {
                     "rest" if n < 3 => p.rest = n,
                     "click" => p.click_reactions = n == 1,
                     "yarn_cursor" => p.yarn_cursor = n == 1,
+                    "desktop_yarn" => p.desktop_yarn = n == 1,
                     "dizzy" => p.dizzy = n == 1,
                     _ => {}
                 }
@@ -89,8 +92,8 @@ impl Prefs {
         p
     }
     pub fn encode(&self) -> String {
-        format!("cat={}\nsize={}\nopacity={}\nvolume={}\nspeed={}\nnear={}\ncalm={}\nfullscreen={}\nrest={}\nclick={}\nyarn_cursor={}\ndizzy={}\n",
-        self.cat,self.size,self.opacity,self.volume,self.speed,u8::from(self.near),u8::from(self.calm),u8::from(self.hide_fullscreen),self.rest,u8::from(self.click_reactions),u8::from(self.yarn_cursor),u8::from(self.dizzy))
+        format!("cat={}\nsize={}\nopacity={}\nvolume={}\nspeed={}\nnear={}\ncalm={}\nfullscreen={}\nrest={}\nclick={}\nyarn_cursor={}\ndesktop_yarn={}\ndizzy={}\n",
+        self.cat,self.size,self.opacity,self.volume,self.speed,u8::from(self.near),u8::from(self.calm),u8::from(self.hide_fullscreen),self.rest,u8::from(self.click_reactions),u8::from(self.yarn_cursor),u8::from(self.desktop_yarn),u8::from(self.dizzy))
     }
     pub fn alpha(&self) -> u8 {
         ((u16::from(self.opacity) * 255 + 50) / 100) as u8
@@ -132,7 +135,8 @@ pub struct Stage {
     pub hidden: bool,
     flip_x: bool,
     flip_y: bool,
-    play_left: f32,
+    // An unattended toy stays on its own monitor as the cat follows the mouse.
+    toy_screen: Option<(Bounds, f32)>,
     pub size: f32,
     pub scale: f32,
     pub bounds: Bounds,
@@ -150,7 +154,7 @@ impl Stage {
             hidden: false,
             flip_x: false,
             flip_y: false,
-            play_left: 0.,
+            toy_screen: None,
             size: 112.,
             scale: 1.,
             bounds: Bounds {
@@ -199,15 +203,7 @@ impl Stage {
                 },
                 p.yarn_cursor,
             ),
-            Item::command(
-                TOY,
-                if self.toy.visible {
-                    "收起毛线球"
-                } else {
-                    "丢个毛线球"
-                },
-                false,
-            ),
+            Item::command(TOY, "丢个毛线球", p.desktop_yarn),
             Item::options(ACTION, "表演动作", &CLIP_NAMES, 255),
             Item::command(OPEN_STUDIO, "动作图鉴与导出（浏览器）", false),
             Divider,
@@ -231,12 +227,14 @@ impl Stage {
         match id {
             HIDE => {
                 self.hidden = !self.hidden;
-                self.toy.release();
+                self.cancel_grab();
                 self.pet.reset(pointer);
                 self.align(pointer);
             }
             DEFAULTS => {
                 self.prefs = Prefs::default();
+                self.toy = Yarn::default();
+                self.toy_screen = None;
                 self.last_volume = 2;
                 self.pet.cat = self.prefs.cat;
                 self.pet.reset(pointer);
@@ -245,25 +243,12 @@ impl Stage {
             }
             OPACITY..=300 => self.prefs.opacity = (id - OPACITY).clamp(10, 100) as u8,
             TOY => {
-                if self.toy.visible {
-                    self.toy = Yarn::default();
-                    self.play_left = 0.;
+                self.prefs.desktop_yarn = !self.prefs.desktop_yarn;
+                if self.prefs.desktop_yarn {
+                    self.show_toy(pointer);
                 } else {
-                    self.hidden = false;
-                    let d = if pointer.x > (self.bounds.left + self.bounds.right) * 0.5 {
-                        -1.
-                    } else {
-                        1.
-                    };
-                    let p = self.bounds.clamp(
-                        pointer + pt(self.size * d * 1.32, -self.size * 0.48),
-                        self.size * 0.3,
-                        self.size * 0.3,
-                    );
-                    self.toy.place(p);
-                    self.toy.vel = pt(-d * self.size * 1.3, -self.size * 0.65);
-                    self.play_left = 2.25;
-                    self.pet.cue(Clip::Stretch);
+                    self.cancel_grab();
+                    self.toy.hide();
                 }
             }
             YARN_CURSOR => self.prefs.yarn_cursor = !self.prefs.yarn_cursor,
@@ -303,57 +288,118 @@ impl Stage {
             _ => {}
         }
     }
-    pub fn toy_radius(&self) -> f32 {
-        (self.size * 0.14).max(15. * self.scale)
+    fn show_toy(&mut self, pointer: Point) {
+        if self.toy_screen.is_some() {
+            self.toy.visible = true;
+            return;
+        }
+        let b = self.bounds;
+        self.toy_screen = Some((b, self.scale));
+        let side = if pointer.x > (b.left + b.right) * 0.5 {
+            0.12
+        } else {
+            0.88
+        };
+        let first = pt(b.left + b.width() * side, b.top + b.height() * 0.64);
+        let margin = self.toy_radius() * 1.5;
+        self.toy.place(b.clamp(first, margin, margin));
     }
-    pub fn grab(&mut self, p: Point) {
-        if self.toy.visible {
-            self.pet.release_at(p, true);
-            self.toy.grab(p);
-            self.play_left = 2.;
-            self.pet.cue(Clip::Stretch);
+    pub fn set_toy_screen(&mut self, bounds: Bounds, scale: f32) {
+        if let Some((_, old)) = self.toy_screen {
+            if scale != old {
+                self.toy.resize(scale / old);
+            }
+            self.toy_screen = Some((bounds, scale));
+            let r = self.toy_radius();
+            self.toy.pos = bounds.clamp(self.toy.pos, r, r);
         }
     }
-    pub fn release(&mut self) {
+    pub fn toy_radius(&self) -> f32 {
+        YARN_RADIUS * self.toy_screen.map_or(self.scale, |(_, scale)| scale)
+    }
+    pub fn composition(&self) -> art::Composition {
+        art::Composition::new(&self.pet, &self.toy, self.toy_radius())
+    }
+    pub fn toy_bounds(&self) -> Bounds {
+        self.toy_screen.map_or(self.bounds, |(b, _)| b)
+    }
+    pub fn tick_toy(&mut self, dt: f32, p: Point) {
+        if self.toy.visible {
+            self.toy.tick(dt, p, self.toy_bounds(), self.toy_radius());
+        }
+    }
+    pub fn grab(&mut self, p: Point) {
+        if self.toy.visible && !self.toy.held && !self.hidden {
+            self.pet.release_at(p, true);
+            self.press_cat_button(0, p);
+            let center = self
+                .toy
+                .hit_center(p, self.toy_radius())
+                .unwrap_or(self.toy.pos);
+            self.toy.grab_at(p, center);
+        }
+    }
+    pub fn release_toy(&mut self, p: Point, elapsed: f32) {
         if self.toy.held {
-            self.play_left = 3.;
-            self.toy.release();
-            self.pet.cue(Clip::Both);
+            let tap = self
+                .toy
+                .release_at(p, elapsed, self.toy_bounds(), self.toy_radius());
+            self.pet.release_on_yarn(p, tap);
+        }
+    }
+    pub fn cancel_grab(&mut self) {
+        if self.toy.held {
+            self.toy.cancel();
+            self.pet.release_at(self.pet.pointer, true);
         }
     }
     pub fn react(&mut self, button: u8) {
         if !self.hidden && self.prefs.click_reactions && !self.toy.held {
-            self.play_left = 0.;
             self.pet.press(button);
         }
     }
     /// The primary gesture starts on down. Release confirms a short tap.
     /// The other two buttons have no drag action and strike immediately.
     pub fn press_btn(&mut self, button: u8, p: Point) {
+        // Raw button events and the toy's native window do not always arrive
+        // together during a fast roll. Both routes use the same grip.
+        if button == 0
+            && !self.pet.primary_down()
+            && self.toy.hit_center(p, self.toy_radius()).is_some()
+        {
+            self.grab(p);
+            return;
+        }
+        self.press_cat_button(button, p);
+    }
+    fn press_cat_button(&mut self, button: u8, p: Point) {
         if self.hidden || !self.prefs.click_reactions || self.toy.held {
             return;
         }
-        self.play_left = 0.;
         self.pet.span = self.size;
         self.pet.scale = self.scale;
         self.pet.press_at(button, p);
     }
     pub fn lift_btn(&mut self, p: Point) {
-        self.pet.release_at(p, false);
+        if self.toy.held {
+            self.release_toy(p, 1. / 60.);
+        } else {
+            self.pet.release_at(p, false);
+        }
     }
     pub fn scroll(&mut self, delta: f32) {
         self.scroll2(0., delta);
     }
     pub fn scroll2(&mut self, dx: f32, dy: f32) {
         if !self.hidden && self.prefs.click_reactions && !self.toy.held {
-            self.play_left = 0.;
             self.pet.reduced = self.prefs.calm;
             self.pet.wheel(dx, dy);
         }
     }
     pub fn reset_screen(&mut self, p: Point) {
-        self.toy = Yarn::default();
-        self.play_left = 0.;
+        if self.toy.held {
+            self.set_toy_screen(self.bounds, self.scale);
+        }
         if self.pet.primary_down() || self.pet.rolling() {
             self.pet.move_gesture_to_screen(p, self.size);
         } else {
@@ -386,6 +432,9 @@ impl Stage {
         )
     }
     pub fn align(&mut self, p: Point) {
+        if self.prefs.desktop_yarn && self.toy_screen.is_none() {
+            self.show_toy(p);
+        }
         self.pet.span = self.size;
         self.pet.scale = self.scale;
         let goal = p + self.offset(p);
@@ -402,41 +451,30 @@ impl Stage {
         self.pet.speed_factor = [0.62, 1., 1.65][self.prefs.speed as usize];
         self.pet.reduced = self.prefs.calm;
         self.pet.allow_dizzy = self.prefs.dizzy;
-        let drag = drag && self.prefs.click_reactions && !self.toy.held;
+        if self.toy.held {
+            self.tick_toy(dt, p);
+        }
+        let drag = (drag || self.toy.held) && self.prefs.click_reactions;
         self.pet.sample(p, drag);
-        self.pet.hold_active = self.toy.held;
-        self.pet.hold_up = 0.;
-        let mut aim = p;
-        let mut tracking = self.prefs.near
+        self.pet.hold_active = false;
+        self.pet.hold_up = if self.pet.clip == Clip::Drag {
+            self.pet
+                .drag_height(p)
+                .max(if self.toy.dragging() { 0.075 } else { 0. })
+        } else {
+            0.
+        };
+        let tracking = self.prefs.near
             || self.pet.clip.strike()
             || self.pet.primary_down()
             || self.pet.rolling();
-        if self.pet.clip == Clip::Drag {
-            self.play_left = 0.;
-            self.pet.hold_up = self.pet.drag_height(p);
-        }
-        if self.toy.visible {
-            let r = self.toy_radius();
-            self.toy.tick(dt, p, self.bounds, r);
-            self.play_left -= dt;
-            if self.toy.held {
-                let dy = self.pet.ground().y - self.toy.pos.y;
-                self.pet.hold_up = (dy / (self.size * 0.52)).clamp(0., 1.);
-            }
-            if self.toy.held || self.play_left > 0. {
-                aim = self.toy.pos;
-                tracking = true;
-            }
-            let hand = self.pet.ground() + self.pet.reach() * 0.83;
-            if !self.pet.primary_down()
-                && !matches!(self.pet.clip, Clip::Roll | Clip::Drag)
-                && !self.pet.clip.strike()
-                && self.toy.bat(hand, self.size * 0.08 + r)
-            {
-                let d = (self.pet.pos - self.toy.pos).x;
-                self.pet.cue(if d > 0. { Clip::Left } else { Clip::Right });
-            }
-        }
+        // A toy drag owns the same directional grip as an icon drag. Keep the
+        // paws near the top of the ball even when grabbed by its outer edge.
+        let aim = if self.toy.dragging() && self.pet.primary_down() {
+            self.toy.pos - pt(0., self.toy_radius() * 0.20)
+        } else {
+            p
+        };
         let goal = if tracking {
             self.pet.follow_point(dt, aim)
         } else {
@@ -448,6 +486,10 @@ impl Stage {
             self.bounds.clamp(goal, self.size * 0.415, self.size * 0.39)
         };
         self.pet.tick(dt, dest);
+        if self.toy.visible && !self.toy.held {
+            let (bounds, r) = (self.toy_bounds(), self.toy_radius());
+            self.toy.roll_past(&mut self.pet, dt, bounds, r);
+        }
     }
     pub fn wait_ms(&self) -> u32 {
         if self.hidden {
@@ -492,17 +534,21 @@ impl Cache {
     }
     /// Returns premultiplied RGBA. Cached sprite memory is bounded independently of the number of cats.
     pub fn get(&mut self, frame: Frame, px: u32) -> &[u8] {
+        self.composed(frame, px, art::Composition::default())
+    }
+    pub fn composed(&mut self, frame: Frame, px: u32, scene: art::Composition) -> &[u8] {
         if self.pixels.width() != px {
             *self = Self::new(px);
         }
         // A continuous pose (world-space foot locks, yaw and blend) will not
         // recur. Drawing it straight into scratch preserves the sleep frames,
         // avoids a full copy per frame and keeps allocation out of motion.
-        if frame.live.is_some()
+        if scene.overlapping()
+            || frame.live.is_some()
             || (frame.clip == Clip::Sleep && self.limit < frame.clip.frames() as usize)
         {
             self.misses += 1;
-            art::draw(&mut self.pixels, frame, false);
+            art::draw_composed(&mut self.pixels, frame, false, scene);
             return self.pixels.data();
         }
         if let Some(i) = self.entries.iter().position(|e| e.0 == frame) {

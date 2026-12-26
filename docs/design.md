@@ -14,6 +14,15 @@
 - macOS 使用 [AppKit 事件监听](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/EventOverview/MonitoringEvents/MonitoringEvents.html)和被动面板。猫咪和光标装饰通过 [ignoresMouseEvents](https://developer.apple.com/documentation/appkit/nswindow/ignoresmouseevents) 穿透点击。只有玩具本身接收拖拽。
 - 普通箭头的替换独立于跟随动画。Windows 用 [SetSystemCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setsystemcursor) 只改变普通箭头，并在启用前保留副本。辅助进程等待主程序结束，负责异常退出时的还原。macOS 的[光标隐藏接口](https://developer.apple.com/documentation/coregraphics/cgdisplayhidecursor%28_%3A%29)有前台应用限制，采用指针旁的装饰面板。
 
+## 全屏自动隐藏
+
+「跟随与动作」中的开关默认开启。按鼠标和毛线球所在的显示器判断覆盖范围，忽略小型浮层和播放器控件。屏幕被普通大窗口覆盖时，不再检查它背后的全屏窗口。鼠标移回另一块普通桌面后，猫咪继续跟随，留在全屏画面上的毛线球仍会隐藏。
+
+- Windows 监视前台窗口及其覆盖范围的变化。检查时结合客户区、窗口样式和可见边框，排除桌面、任务栏、最小化及其他虚拟桌面的窗口。[GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect) 可能包含不可见的调整尺寸边框，因此无边框窗口还会查询 DWM 的可见边界。独占 Direct3D 游戏还会参考 [Windows 的全屏通知状态](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ne-shellapi-query_user_notification_state)，只作用于游戏所在的显示器。
+- macOS 综合 [AppKit 的全屏状态](https://developer.apple.com/documentation/appkit/nsapplication/currentsystempresentationoptions)和 [Core Graphics 的屏幕窗口信息](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo%28_%3A_%3A%29)。只读取几何范围、层级、透明度和所属进程，无需截屏。按显示器切换或定时刷新，避免逐帧查询窗口列表。
+- 全屏期间暂停猫咪的动画、鼠标监听和音效，恢复系统指针。退出时重新定位到鼠标处，忽略在全屏期间开始并尚未结束的按键。自动隐藏不会改写设置，也不会取消手动暂停。
+- Windows 在检查全屏前读取左键状态和待处理的按下事件。从普通桌面开始拖动时，当前屏幕只根据前台应用和独占游戏状态决定是否隐藏猫咪，忽略文件拖动预览。松手后保留约 140 毫秒，让系统撤掉临时图层。跨屏时重新判断目标屏幕，已进入全屏的应用不会因按下左键而唤回猫咪。
+
 ## 动作与关节
 
 | 文件 | 职责 |
@@ -31,6 +40,18 @@
 参考页在一次 1450 × 914 的窗口采样中，横向每秒约 188 像素时仍在走，约 225 像素时已开始跑。桌面版按显示尺寸换算，所以不同大小的猫不会共用一个固定物理像素门槛。
 
 按住和拖动期间，滚轮、排队中的连拍和摇动都不能抢走当前动作。拖动朝向取自指针最近一小段轨迹，映射到脚掌所在平面后连续转身。翻滚开始时记下猫和鼠标的位置，此后按鼠标的实际位移移动猫。滚轮换向只改变转角的推进方向。跨屏时保留动作进度，并根据新屏幕的缩放比例调整猫和指针的间距。
+
+## 桌面毛线球
+
+设置和托盘菜单共用 `desktop_yarn` 开关。毛球拥有单独的桌面窗口和显示器边界。打开开关时只放置玩具，猫继续跟随鼠标。按下毛球会保留当前速度和抓取点，短按松开时按点击处到球心的方向施加冲量。长按可以截停，拖动时按手势末段的速度抛出。猫沿用拖图标时的转身和后腿步态。
+
+`src/motion/yarn.rs` 在每次更新中把物理步长限制在 1/120 秒以内。它计算毛球接触屏幕边缘的时间，分别处理法向反弹和切向阻力，用剩余时间继续移动。滚动摩擦让毛球最终完全静止。
+
+直接点击保留毛球的切向速度，迎面击中时沿接触面的法向反弹。拍地时，程序按骨架投影得到前爪肉垫的位置，在落爪时段计算移动球面与爪尖的首次接触。每次拍击只施加一次冲量。短按点中毛球后，随后的拍地动作不会重复施力。
+
+`src/art/layers.rs` 用与猫咪骨架相同的相机计算毛球深度。交叠时，绘制程序在球面范围内比较猫各部位与球的深度，只遮掉被挡住的部分。毛球窗口保留完整的点击区域。拖动期间把猫咪窗口提高，松手后恢复正常的遮挡顺序。
+
+`src/art/yarn.rs` 把多层毛线投影到球面，按实际移动方向和距离累计三维旋转。光源和地面阴影固定在屏幕空间，线头滞后于运动方向，碰撞时沿撞击轴短暂压缩。毛球停稳后会复用上一帧。
 
 ## 资源预算
 

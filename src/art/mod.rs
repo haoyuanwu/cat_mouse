@@ -2,12 +2,26 @@
 mod body;
 mod head;
 mod ink;
+mod layers;
 mod rig;
 mod skin;
+mod yarn;
 use crate::motion::{Clip, Frame};
 use ink::*;
+pub use layers::{CatLayer, Composition};
 use rig::*;
 pub use rig::{COS_E, FLOOR, REACH, SIN_E, UNIT};
+pub use yarn::yarn;
+
+/// Project the centers of the actual front pads, including their height
+/// during the downward stroke and the changing heading of the cat.
+pub(crate) fn front_pads(frame: Frame, span: f32) -> [crate::motion::Point; 2] {
+    let rig = Rig::new(frame);
+    std::array::from_fn(|i| {
+        let p = rig.legs[i][2].lerp(rig.legs[i][3], 0.5);
+        crate::motion::pt(p.x * UNIT, p.y * UNIT + FLOOR - 128.) * (span / 256.)
+    })
+}
 
 /// Ground contact in cursor-relative pixels, computed with the same joint transforms as the paint pass.
 #[cfg(any(test, feature = "studio"))]
@@ -187,15 +201,24 @@ fn skeleton(b: &mut Board, r: &Rig) {
     }
 }
 pub fn draw(pix: &mut Pixmap, f: Frame, bones: bool) {
+    draw_composed(pix, f, bones, Composition::default());
+}
+pub fn draw_composed(pix: &mut Pixmap, f: Frame, bones: bool, scene: Composition) {
     pix.fill(tiny_skia::Color::TRANSPARENT);
     let r = Rig::new(f);
     body::paint(pix, &r, false);
     let mut b = Board::new(pix);
     let base = b.t;
+    if let Some(ball) = scene.overlap {
+        shadow(&mut b, &r);
+        body::occlude(b.pix, ball);
+    }
     effects(&mut b, &r, base);
     b.finish_edges();
     b.t = base;
-    shadow(&mut b, &r);
+    if scene.overlap.is_none() {
+        shadow(&mut b, &r);
+    }
     if bones {
         skeleton(&mut b, &r);
     }
@@ -242,42 +265,6 @@ pub fn yarn_cursor(pix: &mut Pixmap) {
     b.line(&ball, edge, 10.);
     b.dot(0., 0., 14., edge);
     b.dot(0., 0., 7.8, PAPER);
-}
-pub fn yarn(pix: &mut Pixmap, angle: f32) {
-    pix.fill(tiny_skia::Color::TRANSPARENT);
-    let mut b = Board::new(pix);
-    let base = b.t;
-    b.t = base.pre_translate(113., 126.);
-    let end = pen(27., 45.).c(103., 99., 62., 33., 118., 62.).end();
-    b.line(&end, INK, 12.);
-    b.line(&end, 0xF37265, 7.5);
-    b.outline(&end, 12.);
-    b.t = b.t.pre_rotate(angle.to_degrees());
-    let ball = oval(0., 0., 80., 80.);
-    b.shade(&ball, 0xFF9384, 0xDF545E);
-    b.mask(&ball);
-    for a in [-78., -58., -38., -18., 2., 22., 42., 62.] {
-        let p = pen(a - 32., -96.).q(a + 48., -5., a + 7., 99.).end();
-        b.line(&p, 0xC94758, 8.);
-        b.line(&p, 0xFFB394, 3.);
-    }
-    let w = pen(-91., -6.)
-        .q(-36., -8., 35., -101.)
-        .l(101., -74.)
-        .q(89., 13., -77., 67.)
-        .z();
-    b.fill(&w, 0xFA7869);
-    for a in [-27., -8., 11., 30., 49., 68.] {
-        let p = pen(-87., a).q(29., a - 30., 68., a - 131.).end();
-        b.line(&p, 0xD44756, 8.);
-        b.line(&p, 0xFFBA93, 3.);
-    }
-    b.unmask();
-    b.line(&ball, INK, 8.);
-    b.outline(&ball, 12.);
-    b.finish_edges();
-    b.t = base;
-    b.shadow(118., 208., 88., 15., 1.);
 }
 #[cfg(feature = "studio")]
 pub fn sheet(file: &str, cols: usize, items: &[Frame], px: u32, bones: bool) {

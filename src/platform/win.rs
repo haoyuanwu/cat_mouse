@@ -1,5 +1,6 @@
 //! Window ownership and all Win32 handles stay on the UI thread.
 //! The optional yarn cursor replaces only OCR_NORMAL. Input is observed passively.
+mod fullscreen;
 mod pointer;
 mod preferences;
 use super::*;
@@ -75,6 +76,12 @@ fn cursor() -> Option<Point> {
     let mut p = POINT::default();
     (unsafe { GetCursorPos(&mut p) } != 0).then_some(pt(p.x as f32, p.y as f32))
 }
+fn message_point(packed: u32) -> Point {
+    pt(
+        (packed as u16 as i16) as f32,
+        ((packed >> 16) as u16 as i16) as f32,
+    )
+}
 fn screen_at(p: Point) -> HMONITOR {
     unsafe {
         MonitorFromPoint(
@@ -109,40 +116,12 @@ fn monitor_info(h: HMONITOR) -> AppResult<(Bounds, f32)> {
         (x as f32 / 96.).clamp(1., 4.),
     ))
 }
-fn fullscreen(b: Bounds) -> bool {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null()
-            || hwnd == GetShellWindow()
-            || hwnd == GetDesktopWindow()
-            || IsIconic(hwnd) != 0
-        {
-            return false;
-        }
-        let mut class = [0u16; 96];
-        let len = GetClassNameW(hwnd, class.as_mut_ptr(), 96).max(0) as usize;
-        if matches!(
-            String::from_utf16_lossy(&class[..len]).as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | CLASS
-        ) {
-            return false;
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return false;
-        }
-        // Don't hide over an ordinary maximized application.
-        let matches = (rect.left as f32 - b.left).abs() <= 1.
-            && (rect.top as f32 - b.top).abs() <= 1.
-            && (rect.right as f32 - b.right).abs() <= 1.
-            && (rect.bottom as f32 - b.bottom).abs() <= 1.;
-        if matches {
-            return true;
-        }
-        let mut state = 0;
-        SHQueryUserNotificationState(&mut state) >= 0
-            && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
-    }
+fn buttons_down() -> [bool; 3] {
+    [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON].map(|key| unsafe { GetAsyncKeyState(key as i32) < 0 })
+}
+fn media_down() -> [bool; 3] {
+    [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE]
+        .map(|key| unsafe { GetAsyncKeyState(key as i32) < 0 })
 }
 
 #[derive(Default)]
@@ -154,7 +133,8 @@ struct Pending {
     refresh: bool,
     taskbar: bool,
     moved: bool,
-    grab: bool,
+    grab: Option<Point>,
+    cancel_grab: bool,
     release: bool,
     buttons: Vec<(u8, Point)>,
     wheel: i32,
@@ -199,11 +179,7 @@ unsafe fn receive_mouse(lp: LPARAM) {
             | RI_MOUSE_MIDDLE_BUTTON_DOWN
             | RI_MOUSE_LEFT_BUTTON_UP;
         if flags & mask != 0 {
-            let packed = GetMessagePos();
-            let location = pt(
-                (packed as u16 as i16) as f32,
-                ((packed >> 16) as u16 as i16) as f32,
-            );
+            let location = message_point(GetMessagePos());
             for (bit, key) in [
                 (RI_MOUSE_LEFT_BUTTON_DOWN, 0),
                 (RI_MOUSE_RIGHT_BUTTON_DOWN, 2),
@@ -249,9 +225,27 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_ENDSESSION if wp != 0 => pending(|q| q.exit = true),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => pending(|q| q.refresh = true),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+        WM_NCHITTEST => {
+            let flags = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if flags & (WS_EX_LAYERED | WS_EX_TRANSPARENT) == WS_EX_LAYERED {
+                // Keep the padding, trailing thread and shadow click-through.
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect) != 0 {
+                    let c = pt(
+                        (rect.left + rect.right) as f32 * 0.5,
+                        (rect.top + rect.bottom) as f32 * 0.5,
+                    );
+                    let radius = (rect.right - rect.left) as f32 / YARN_CANVAS;
+                    if (message_point(lp as u32) - c).len() > radius * 1.04 {
+                        return HTTRANSPARENT as isize;
+                    }
+                }
+            }
+        }
         WM_LBUTTONDOWN => {
+            let p = message_point(GetMessagePos());
             SetCapture(hwnd);
-            pending(|q| q.grab = true);
+            pending(|q| q.grab = Some(p));
             return 0;
         }
         WM_LBUTTONUP => {
@@ -259,8 +253,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             pending(|q| q.release = true);
             return 0;
         }
-        WM_CAPTURECHANGED | WM_CANCELMODE => pending(|q| q.release = true),
-        WM_RBUTTONUP => {
+        WM_CANCELMODE => pending(|q| q.cancel_grab = true),
+        WM_RBUTTONDOWN => {
             pending(|q| q.hide_toy = true);
             return 0;
         }
@@ -564,6 +558,8 @@ struct Tray {
     icon: HICON,
     registered: bool,
     reading: bool,
+    retry_at: Option<Instant>,
+    failures: u8,
 }
 impl Tray {
     fn new() -> AppResult<Self> {
@@ -591,6 +587,8 @@ impl Tray {
             icon,
             registered: false,
             reading: false,
+            retry_at: None,
+            failures: 0,
         })
     }
     fn notify(&self, action: u32, text: &str) -> bool {
@@ -608,19 +606,29 @@ impl Tray {
         }
         unsafe { Shell_NotifyIconW(action, &data) != 0 }
     }
-    fn show(&mut self, stage: &Stage) -> AppResult<()> {
+    fn show(&mut self, stage: &Stage) {
         let name = if stage.hidden {
             "已暂停"
         } else {
             CAT_NAMES[stage.prefs.cat as usize]
         };
         let text = format!("爪爪跟班 · {name}\n左键打开设置，右键快捷菜单");
-        self.registered = self.notify(if self.registered { NIM_MODIFY } else { NIM_ADD }, &text)
-            || self.notify(NIM_ADD, &text);
-        if !self.registered {
-            return Err(os_err("无法添加系统托盘图标"));
+        let actions = if self.registered {
+            [NIM_MODIFY, NIM_ADD]
+        } else {
+            [NIM_ADD, NIM_MODIFY]
+        };
+        self.registered = actions.into_iter().any(|action| self.notify(action, &text));
+        if self.registered {
+            self.failures = 0;
+            self.retry_at = None;
+        } else {
+            // The shell can restart or reject a notification during sign-in.
+            // The input window, settings and desktop layers remain usable.
+            let delay = 2_u64 << self.failures.min(4);
+            self.failures = self.failures.saturating_add(1);
+            self.retry_at = Some(Instant::now() + Duration::from_secs(delay));
         }
-        Ok(())
     }
     fn listen(&mut self, enabled: bool) {
         if self.reading == enabled {
@@ -676,10 +684,9 @@ struct Display {
     cat: Layer,
     toy: Layer,
     cache: Cache,
-    last: Option<(Frame, u32)>,
+    last: Option<(Frame, u32, art::Composition)>,
     ball: Pixmap,
-    angle: f32,
-    dragging: bool,
+    winding: Option<YarnFrame>,
 }
 impl Display {
     fn new() -> AppResult<Self> {
@@ -689,50 +696,77 @@ impl Display {
             cache: Cache::default(),
             last: None,
             ball: Pixmap::new(48, 48).unwrap(),
-            angle: f32::NAN,
-            dragging: false,
+            winding: None,
         })
     }
     fn hide(&mut self) {
         self.cat.hide();
         self.toy.hide();
     }
-    fn draw(&mut self, s: &Stage, drag: bool) -> AppResult<()> {
+    fn draw(&mut self, s: &Stage) -> AppResult<()> {
         let f = s.pet.frame();
         let px = s.size.round() as u32;
-        let image = if self.last != Some((f, px)) {
-            self.last = Some((f, px));
-            Some(self.cache.get(f, px))
+        let scene = s.composition();
+        let old_layer = self.last.map(|(_, _, scene)| scene.layer);
+        let showing = !self.cat.shown || !self.toy.shown;
+        let image = if self.last != Some((f, px, scene)) {
+            self.last = Some((f, px, scene));
+            Some(self.cache.composed(f, px, scene))
         } else {
             None
         };
-        let above = drag && f.clip == Clip::Drag && !s.toy.held;
-        if above && !self.dragging {
+        self.cat.present(s.pet.pos, px, image, s.prefs.alpha())?;
+        self.draw_toy(s)?;
+        // Present both before ordering: showing a layered window also raises
+        // it. Explorer can create its drag image several ticks after press.
+        let dragging = scene.layer == art::CatLayer::Dragging;
+        let reorder = s.toy.visible && (showing || old_layer != Some(scene.layer));
+        if reorder || dragging {
+            let front = if scene.layer == art::CatLayer::Behind {
+                self.toy.hwnd
+            } else {
+                self.cat.hwnd
+            };
             unsafe {
-                SetWindowPos(
-                    self.cat.hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                // Reassert the real window state if the shell hid a topmost
+                // layer after it was presented. Never activate it or take capture.
+                let reveal = dragging && IsWindowVisible(front) == 0;
+                if reveal
+                    || reorder
+                    || old_layer != Some(scene.layer)
+                    || !GetWindow(front, GW_HWNDPREV).is_null()
+                {
+                    SetWindowPos(
+                        front,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOACTIVATE
+                            | SWP_NOOWNERZORDER
+                            | SWP_NOSENDCHANGING
+                            | if reveal { SWP_SHOWWINDOW } else { 0 },
+                    );
+                }
             }
         }
-        self.dragging = above;
-        self.cat.present(s.pet.pos, px, image, s.prefs.alpha())?;
+        Ok(())
+    }
+    fn draw_toy(&mut self, s: &Stage) -> AppResult<()> {
         if !s.toy.visible {
             self.toy.hide();
             return Ok(());
         }
-        let n = (s.toy_radius() * 3.).round() as u32;
-        let ball = if self.ball.width() != n || self.angle != s.toy.angle {
-            self.angle = s.toy.angle;
+        let n = (s.toy_radius() * YARN_CANVAS).round() as u32;
+        let ball = if self.ball.width() != n || self.winding != Some(s.toy.frame) {
+            self.winding = Some(s.toy.frame);
             if self.ball.width() != n {
                 self.ball = Pixmap::new(n, n).unwrap();
             }
-            art::yarn(&mut self.ball, self.angle);
+            art::yarn(&mut self.ball, s.toy.frame);
             Some(self.ball.data())
         } else {
             None
@@ -845,7 +879,7 @@ fn diagnostics(path: PathBuf) -> AppResult<()> {
             for i in 0..3 {
                 s.pet.age = c.duration() * (i as f32 + 0.25) / 3.;
                 s.pet.pos = pt(-5100. + i as f32 * 12., -4950.);
-                screen.draw(&s, false)?;
+                screen.draw(&s)?;
                 total += 1;
             }
         }
@@ -859,7 +893,7 @@ fn diagnostics(path: PathBuf) -> AppResult<()> {
     }
     s.size = 168.;
     s.toy.place(pt(-4820., -4800.));
-    screen.draw(&s, true)?;
+    screen.draw(&s)?;
     let menu = unsafe { menu_handle(&s.menu()) };
     if menu.is_null() {
         return Err("Tray menu is empty".into());
@@ -916,7 +950,7 @@ fn diagnostics(path: PathBuf) -> AppResult<()> {
         }
         let drag = (48..80).contains(&i);
         s.step(dt, p, drag);
-        screen.draw(&s, drag)?;
+        screen.draw(&s)?;
         if i >= 12 {
             drawing.push(frame.elapsed().as_secs_f32() * 1000.);
         }
@@ -977,7 +1011,7 @@ pub fn run() -> AppResult<()> {
     stage.size = stage.prefs.pixels(stage.scale) as f32;
     stage.align(pos);
     audio.level(stage.prefs.level());
-    tray.show(&stage)?;
+    tray.show(&stage);
     tray.listen(true);
     let settings = preferences::Window::new()?;
     if !std::env::args_os().any(|s| s == "--background") {
@@ -987,7 +1021,8 @@ pub fn run() -> AppResult<()> {
     let mut last = Instant::now();
     let mut due = last;
     let mut safety = last;
-    let mut suppressed = false;
+    let mut fullscreen = fullscreen::Watch::default();
+    let mut ignore_held = false;
     let mut paused = false;
     let mut clock = FrameClock::new();
     let mut old_buttons = [false; 3];
@@ -999,19 +1034,26 @@ pub fn run() -> AppResult<()> {
         }
         if q.taskbar {
             tray.registered = false;
-            tray.show(&stage)?;
+            tray.failures = 0;
+            tray.show(&stage);
+        } else if tray.retry_at.is_some_and(|t| Instant::now() >= t) {
+            tray.show(&stage);
         }
-        let editing = q.open_settings || !q.options.is_empty();
+        let editing = q.open_settings || !q.options.is_empty() || q.hide_toy;
         let mut force = editing
             || q.refresh
             || q.menu
             || !q.buttons.is_empty()
-            || q.grab
+            || q.grab.is_some()
+            || q.cancel_grab
             || q.wheel != 0
             || q.wheel_x != 0
             || q.release
             || q.hide_toy;
         let mut options = q.options;
+        if q.hide_toy && stage.toy.visible {
+            options.push(TOY);
+        }
         if q.open_settings {
             options.push(OPEN_SETTINGS);
         }
@@ -1046,8 +1088,8 @@ pub fn run() -> AppResult<()> {
                     display.cache.clear();
                 }
             }
-            if old.cat != stage.prefs.cat || hidden != stage.hidden {
-                tray.show(&stage)?;
+            if tray.registered && (old.cat != stage.prefs.cat || hidden != stage.hidden) {
+                tray.show(&stage);
             }
             settings.sync(&stage);
             audio.level(stage.prefs.level());
@@ -1065,12 +1107,22 @@ pub fn run() -> AppResult<()> {
             force = true;
         }
         if force || now >= due {
+            let elapsed = now
+                .saturating_duration_since(last)
+                .as_secs_f32()
+                .clamp(0.00001, 0.16);
             let point = cursor();
             let locked = point.is_none();
             if let Some(p) = point {
                 pos = p;
             }
             let current = screen_at(pos);
+            let refresh = current != screen || q.refresh || editing || q.menu;
+            if (q.refresh || editing || q.menu) && stage.prefs.desktop_yarn && !stage.toy.held {
+                if let Ok((bounds, scale)) = monitor_info(screen_at(stage.toy.pos)) {
+                    stage.set_toy_screen(bounds, scale);
+                }
+            }
             if current != screen || q.refresh {
                 if let Ok((bounds, scale)) = monitor_info(current) {
                     stage.bounds = bounds;
@@ -1078,6 +1130,8 @@ pub fn run() -> AppResult<()> {
                     stage.size = stage.prefs.pixels(scale) as f32;
                     if current != screen {
                         stage.reset_screen(pos);
+                    } else if stage.toy.held {
+                        stage.set_toy_screen(bounds, scale);
                     }
                     screen = current;
                 }
@@ -1088,32 +1142,57 @@ pub fn run() -> AppResult<()> {
                     stage.prefs.yarn_cursor = false;
                     error(&e);
                 }
-                suppressed = stage.prefs.hide_fullscreen && fullscreen(stage.bounds);
                 safety = now + Duration::from_millis(400);
             }
-            let stop = stage.hidden || suppressed || locked;
+            // Check the physical button and queued raw input before deciding
+            // to hide. The motion engine won't enter Drag until later this tick.
+            let mut down = if paused { [false; 3] } else { buttons_down() };
+            let new_press = q.grab.is_some() || q.buttons.iter().any(|&(key, _)| key == 0);
+            ignore_held &= down[0] && !q.release && !new_press;
+            let pressed = !paused
+                && !locked
+                && !ignore_held
+                && (new_press || down[0] || stage.pet.primary_down() || stage.toy.held);
+            let visibility = fullscreen.update(&stage, now, refresh, pressed);
+            visibility.apply(&mut stage);
+            let stop = stage.hidden || visibility.hide_cat || locked;
+            let resuming = paused && !stop;
+            if stop != paused {
+                if stop {
+                    display.hide();
+                    unsafe {
+                        if GetCapture() == display.toy.hwnd {
+                            ReleaseCapture();
+                        }
+                    }
+                    stage.cancel_grab();
+                    audio.stop();
+                } else {
+                    // Do not turn a press that started inside a game into a drag.
+                    down = buttons_down();
+                    old_buttons = down;
+                    old_media = media_down();
+                    ignore_held = old_buttons[0];
+                    stage.pet.reset(pos);
+                    stage.align(pos);
+                }
+                tray.listen(!stop);
+                paused = stop;
+            }
             if let Err(e) = pointer.set(!stop && stage.prefs.yarn_cursor) {
                 stage.prefs.yarn_cursor = false;
                 error(&e);
             }
-            if stop != paused {
-                tray.listen(!stop);
-                if stop {
-                    stage.release();
-                    display.hide();
-                    audio.stop();
-                } else {
-                    stage.pet.reset(pos);
-                    stage.align(pos);
-                }
-                paused = stop;
-            }
-            let inside = settings.contains(pos);
+            // An external drag can pass over our settings window. Keep its
+            // original owner and the raised cat until the matching release.
+            let inside = !stage.pet.primary_down()
+                && !stage.toy.held
+                && q.grab.is_none()
+                && settings.contains(pos);
             if inside != over_settings {
                 if inside {
                     stage.pet.release_at(pos, true);
-                    stage.release();
-                    display.hide();
+                    display.cat.hide();
                 } else {
                     stage.pet.reset(pos);
                     stage.align(pos);
@@ -1121,27 +1200,33 @@ pub fn run() -> AppResult<()> {
                 over_settings = inside;
             }
             if paused {
-                due = now + Duration::from_millis(400);
+                due = now + Duration::from_millis(if visibility.hide_cat { 160 } else { 400 });
             } else if inside {
-                due = now + Duration::from_millis(40);
+                stage.tick_toy(elapsed, pos);
+                display.draw_toy(&stage)?;
+                due = now + Duration::from_millis(if stage.toy.active() { 16 } else { 40 });
             } else {
-                let down = [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON]
-                    .map(|key| unsafe { GetAsyncKeyState(key as i32) < 0 });
                 stage.size = stage.prefs.pixels(stage.scale) as f32;
-                let mut held = down[0];
-                if !q.menu && !editing {
-                    if q.hide_toy {
-                        stage.toy = Yarn::default();
+                let mut held = down[0] && !ignore_held;
+                if !resuming && !q.menu && !editing {
+                    if let Some(origin) = q.grab {
+                        stage.grab(origin);
                     }
-                    if q.grab {
-                        stage.grab(pos);
-                    }
-                    let toy_release = stage.toy.held && (q.release || !down[0]);
-                    if toy_release {
-                        stage.release();
+                    // The native toy window and raw input can report the same
+                    // button. Consume the entire gesture exactly once.
+                    if stage.toy.held && q.cancel_grab {
+                        stage.cancel_grab();
                         held = false;
-                    }
-                    if !q.grab && !q.hide_toy && !toy_release {
+                    } else if stage.toy.held && (q.release || (!down[0] && q.grab.is_none())) {
+                        let stop = q
+                            .buttons
+                            .iter()
+                            .rev()
+                            .find(|(key, _)| *key == 3)
+                            .map_or(pos, |(_, point)| *point);
+                        stage.release_toy(stop, elapsed);
+                        held = false;
+                    } else if !stage.toy.held {
                         for &(key, location) in &q.buttons {
                             match key {
                                 0 => {
@@ -1176,8 +1261,7 @@ pub fn run() -> AppResult<()> {
                 }
                 old_buttons = down;
                 // The media volume keys double as the cat's call: up meows, down chirps, mute mutes.
-                let media = [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE]
-                    .map(|key| unsafe { GetAsyncKeyState(key as i32) < 0 });
+                let media = media_down();
                 if media[0] && !old_media[0] {
                     stage.pet.cue(Clip::Meow);
                 }
@@ -1193,25 +1277,22 @@ pub fn run() -> AppResult<()> {
                     }
                 }
                 old_media = media;
-                let dt = now
-                    .saturating_duration_since(last)
-                    .as_secs_f32()
-                    .clamp(0.00001, 0.16);
                 let dt = if !q.buttons.is_empty()
+                    || q.grab.is_some()
                     || q.wheel != 0
                     || q.wheel_x != 0
                     || q.menu
                     || q.moved && stage.wait_ms() > 32
                 {
-                    dt.min(0.01667)
+                    elapsed.min(0.01667)
                 } else {
-                    dt
+                    elapsed
                 };
                 stage.step(dt, pos, held);
                 if let Some(s) = stage.pet.take_sound() {
                     audio.play(s, stage.pet.cat);
                 }
-                display.draw(&stage, held)?;
+                display.draw(&stage)?;
                 let ms = stage.wait_ms();
                 let period = if ms == 16 {
                     Duration::from_nanos(16_666_667)

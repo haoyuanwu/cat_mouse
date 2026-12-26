@@ -1,5 +1,6 @@
 use mewstep_core::stage::*;
 use std::{fs, path::PathBuf};
+mod fullscreen;
 mod settings;
 #[cfg(windows)]
 mod win;

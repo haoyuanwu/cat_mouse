@@ -48,7 +48,7 @@ impl Point {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     pub left: f32,
     pub top: f32,
@@ -503,6 +503,14 @@ struct Transition {
     start: f32,
     duration: f32,
 }
+#[derive(Debug)]
+struct Strike {
+    button: u8,
+    mark: Point,
+    // A direct hit on the interactive yarn window has already transferred
+    // the impulse. Its corresponding paw animation must not hit it twice.
+    hit_yarn: bool,
+}
 #[derive(Debug, Default, Copy, Clone)]
 struct Contact {
     anchor: Option<Point>,
@@ -580,7 +588,8 @@ pub struct Pet {
     muted_until: f32,
     manual: bool,
     primary: Option<Primary>,
-    queue: VecDeque<(u8, Point)>,
+    queue: VecDeque<Strike>,
+    hit_yarn: bool,
     aim: i8,
     pending: Option<u8>,
     impact_at: Option<Point>,
@@ -625,6 +634,7 @@ impl Pet {
             manual: false,
             primary: None,
             queue: VecDeque::new(),
+            hit_yarn: false,
             aim: 0,
             pending: None,
             impact_at: None,
@@ -681,7 +691,7 @@ impl Pet {
         }
         q
     }
-    fn dragging(&self) -> bool {
+    pub fn dragging(&self) -> bool {
         self.primary.is_some_and(|p| p.mode == PrimaryMode::Drag)
     }
     fn holding(&self) -> bool {
@@ -819,6 +829,9 @@ impl Pet {
         self.sound = Some(Sound::Chirp);
     }
     fn start(&mut self, c: Clip) {
+        if c.strike() {
+            self.hit_yarn = false;
+        }
         let prev = self.clip;
         let ongoing = prev.locomotion() && c.locomotion() && !self.manual;
         if !ongoing {
@@ -944,6 +957,12 @@ impl Pet {
     /// Classify by displacement even when the host coalesces a very short drag
     /// into just a down and an up. Cancellation never synthesizes a click.
     pub fn release_at(&mut self, p: Point, cancelled: bool) {
+        self.finish_press(p, cancelled, false);
+    }
+    pub(crate) fn release_on_yarn(&mut self, p: Point, tapped: bool) {
+        self.finish_press(p, !tapped, tapped);
+    }
+    fn finish_press(&mut self, p: Point, cancelled: bool, hit_yarn: bool) {
         let Some(press) = self.primary else {
             return;
         };
@@ -966,27 +985,37 @@ impl Pet {
                 self.manual = true;
                 self.age = self.age.clamp(0.026, Left.duration() * 0.24);
                 self.impact_at = Some(p);
+                self.hit_yarn = hit_yarn;
                 self.idle_for = 0.;
             } else if matches!(press.mode, PrimaryMode::Waiting | PrimaryMode::Windup) {
-                self.press(0);
+                self.strike(0, hit_yarn);
             }
         }
     }
     /// A complete discrete tap, also used by touch gestures and programmatic actions.
     pub fn press(&mut self, button: u8) {
+        self.strike(button, false);
+    }
+    fn strike(&mut self, button: u8, hit_yarn: bool) {
         if self.primary.is_some() {
             return;
         }
         if self.clip.strike() {
+            let swing = Strike {
+                button,
+                mark: self.pointer,
+                hit_yarn,
+            };
             if self.queue.len() < 3 {
-                self.queue.push_back((button, self.pointer));
+                self.queue.push_back(swing);
             } else if let Some(back) = self.queue.back_mut() {
-                *back = (button, self.pointer);
+                *back = swing;
             }
             return;
         }
         if (self.pointer - self.ground()).len() > 0.83 * self.span {
             self.pending = Some(button);
+            self.hit_yarn = hit_yarn;
             self.impact_at = Some(self.pointer);
             self.idle_for = 0.;
             if !self.clip.locomotion() {
@@ -996,6 +1025,7 @@ impl Pet {
         }
         self.aim_now();
         self.cue(Self::strike_for(button));
+        self.hit_yarn = hit_yarn;
         self.impact_at = Some(self.pointer);
     }
     fn aim_now(&mut self) {
@@ -1439,9 +1469,11 @@ impl Pet {
         if let Some(side) = self.pending {
             if self.primary.is_none() && (dest - self.pos).len() < 0.23 * self.span {
                 let mark = self.impact_at;
+                let hit_yarn = self.hit_yarn;
                 self.pending = None;
                 self.aim_now();
                 self.cue(Self::strike_for(side));
+                self.hit_yarn = hit_yarn;
                 self.impact_at = mark;
             }
         }
@@ -1463,10 +1495,11 @@ impl Pet {
                 self.sound(Sound::Pat);
             }
             if self.age >= self.clip.duration() * 0.55 {
-                if let Some((next, mark)) = self.queue.pop_front() {
+                if let Some(next) = self.queue.pop_front() {
                     self.aim_now();
-                    self.start(Self::strike_for(next));
-                    self.impact_at = Some(mark);
+                    self.start(Self::strike_for(next.button));
+                    self.impact_at = Some(next.mark);
+                    self.hit_yarn = next.hit_yarn;
                     self.manual = true;
                     return;
                 }
@@ -1592,93 +1625,8 @@ impl Pet {
     }
 }
 
-/// The toy gets its own small hit area. The cat itself is always click-through.
-#[derive(Debug, Default)]
-pub struct Yarn {
-    pub visible: bool,
-    pub held: bool,
-    pub pos: Point,
-    pub vel: Point,
-    pub angle: f32,
-    anchor: Point,
-    offset: Point,
-    cooldown: f32,
-}
-impl Yarn {
-    pub fn place(&mut self, p: Point) {
-        *self = Self {
-            visible: true,
-            pos: p,
-            anchor: p,
-            ..Default::default()
-        };
-    }
-    pub fn active(&self) -> bool {
-        self.visible && (self.held || self.vel.len() > 1.)
-    }
-    pub fn grab(&mut self, p: Point) {
-        self.held = true;
-        self.offset = self.pos - p;
-        self.vel = pt(0., 0.);
-    }
-    pub fn release(&mut self) {
-        self.held = false;
-        // A gentle release drops the ball; a flick throws it across the room.
-        let speed = self.vel.len();
-        if speed < 60. {
-            self.vel = pt(0., 0.);
-        } else if speed > 1100. {
-            self.vel = self.vel * (1100. / speed);
-        }
-    }
-    pub fn tick(&mut self, elapsed: f32, p: Point, bounds: Bounds, r: f32) {
-        if !self.visible {
-            return;
-        }
-        let dt = elapsed.clamp(0.001, 0.08);
-        self.cooldown -= dt;
-        let start = self.pos;
-        if self.held {
-            self.pos = bounds.clamp(p + self.offset, r, r);
-            self.vel = self.vel.lerp((self.pos - start) * (1. / dt), 0.5);
-            let max = 1400.;
-            if self.vel.len() > max {
-                self.vel = self.vel * (max / self.vel.len());
-            }
-            self.anchor = self.pos;
-        } else {
-            self.pos = self.pos + self.vel * dt;
-            let wall = bounds.clamp(self.pos, r, r);
-            if self.pos.x != wall.x {
-                self.vel.x *= -0.69;
-            }
-            if self.pos.y != wall.y {
-                self.vel.y *= -0.69;
-            }
-            self.pos = wall;
-            self.vel = self.vel * (-2.45 * dt).exp();
-            if self.vel.len() <= 1. {
-                self.vel = pt(0., 0.);
-            }
-        }
-        self.angle += (self.pos.x - start.x + (self.pos.y - start.y) * 0.45) / r.max(1.);
-    }
-    pub fn bat(&mut self, from: Point, r: f32) -> bool {
-        let d = self.pos - from;
-        if !self.visible || self.held || self.cooldown > 0. || d.len() > r || self.vel.len() > 420.
-        {
-            return false;
-        }
-        let u = if d.len() < 0.1 {
-            pt(1., 0.)
-        } else {
-            d * (1. / d.len())
-        };
-        self.vel = u * (r * 5.0) + pt(-u.y, u.x) * (r * 1.5);
-        self.cooldown = 0.45;
-        true
-    }
-}
+mod yarn;
+pub use yarn::{Yarn, YarnFrame, YARN_CANVAS, YARN_RADIUS};
 
 #[cfg(test)]
 mod tests {
@@ -1913,15 +1861,22 @@ mod tests {
     #[test]
     fn yarn_throw_decides_speed() {
         let mut y = Yarn::default();
+        let b = Bounds {
+            left: -1200.,
+            top: -1000.,
+            right: 1200.,
+            bottom: 1000.,
+        };
         y.place(pt(0., 0.));
-        y.grab(pt(0., 0.));
-        y.vel = pt(30., 0.);
-        y.release();
+        y.grab(y.pos);
+        y.tick(0.016, pt(60., 0.), b, YARN_RADIUS);
+        y.tick(0.15, y.pos, b, YARN_RADIUS);
+        y.release_at(y.pos, 0.016, b, YARN_RADIUS);
         assert_eq!(y.vel, pt(0., 0.));
-        y.grab(pt(0., 0.));
-        y.vel = pt(3000., 0.);
-        y.release();
-        assert!((y.vel.len() - 1100.).abs() < 1.);
+        y.grab(y.pos);
+        y.tick(0.05, pt(450., 0.), b, YARN_RADIUS);
+        y.release_at(y.pos, 0.016, b, YARN_RADIUS);
+        assert!((y.vel.len() - 2000.).abs() < 1.);
     }
     #[test]
     fn far_click_strikes_on_arrival() {

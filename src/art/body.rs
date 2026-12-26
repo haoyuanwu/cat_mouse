@@ -3,8 +3,10 @@
 use super::{
     head,
     ink::{blend, C},
+    layers::Sphere,
     rig::*,
 };
+use crate::motion::Clip;
 use std::cell::RefCell;
 use tiny_skia::Pixmap;
 
@@ -35,6 +37,37 @@ struct Volume {
 }
 thread_local! {static BUFFER:RefCell<Volume>=const{RefCell::new(Volume{data:Vec::new(),n:0,unit:0.,origin_x:0.,origin_y:0.,box_px:[0;4]})};}
 impl Volume {
+    fn surface_at(&self, x: usize, y: usize) -> Hit {
+        let original = self.data[y * self.n + x];
+        if original.part != 0 {
+            return original;
+        }
+        // The ink rim extends just beyond the rasterized bones. Give these
+        // pixels the depth of adjacent fur to avoid a disconnected white halo.
+        for distance in [0.009, 0.023] {
+            let d = (self.n as f32 * distance).round().max(1.) as usize;
+            let l = x.saturating_sub(d);
+            let t = y.saturating_sub(d);
+            let r = (x + d).min(self.n - 1);
+            let b = (y + d).min(self.n - 1);
+            for (col, row) in [
+                (l, y),
+                (r, y),
+                (x, t),
+                (x, b),
+                (l, t),
+                (r, t),
+                (l, b),
+                (r, b),
+            ] {
+                let hit = self.data[row * self.n + col];
+                if hit.part != 0 {
+                    return hit;
+                }
+            }
+        }
+        original
+    }
     fn clear(&mut self, n: usize, origin: V, unit: f32) {
         // A change of drawing size also changes the row stride. Otherwise
         // only clear samples touched by the previous pose.
@@ -361,6 +394,65 @@ impl Volume {
         }
         super::skin::contour(pic, [x0, y0, x1, y1]);
     }
+}
+/// Called immediately after the matching skeleton has been painted. Only
+/// touch the small intersection with the ball, retaining premultiplied alpha.
+pub(super) fn occlude(pic: &mut Pixmap, ball: Sphere) {
+    let n = pic.width() as usize;
+    let scale = n as f32 / 256.;
+    let cx = (128. + ball.center.x) * scale;
+    let cy = (128. + ball.center.y) * scale;
+    let radius = ball.radius * scale;
+    let rx = radius * (1. - ball.squash);
+    let ry = radius * (1. + ball.squash);
+    let x0 = ((cx - rx - 1.) as usize).min(n);
+    let x1 = ((cx + rx + 1.).ceil() as usize).min(n);
+    let y0 = ((cy - ry - 1.) as usize).min(n);
+    let y1 = ((cy + ry + 1.).ceil() as usize).min(n);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    BUFFER.with(|buf| {
+        let volume = buf.borrow();
+        let ss = volume.n / n;
+        let smoothing = (1.4 * scale).max(0.75);
+        for row in y0..y1 {
+            let dy = (row as f32 + 0.5 - cy) / ry;
+            let start = row * n + x0;
+            let pixels = &mut pic.data_mut()[start * 4..(row * n + x1) * 4];
+            for (col, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                let x = x0 + col;
+                let dx = (x as f32 + 0.5 - cx) / rx;
+                let z2 = 1. - dx * dx - dy * dy;
+                let coverage = (0.5 + 0.5 * radius * z2).clamp(0., 1.);
+                if coverage <= 0. {
+                    continue;
+                }
+                let h = volume.surface_at(x * ss + ss / 2, row * ss + ss / 2);
+                let striking = match ball.swat {
+                    Some(Clip::Left) => h.part == LEGS,
+                    Some(Clip::Right) => h.part == LEGS + 1,
+                    Some(Clip::Both) => h.part == LEGS || h.part == LEGS + 1,
+                    _ => false,
+                };
+                if striking && h.u > 0.32 {
+                    continue;
+                }
+                let sphere = ball.depth * scale + radius * z2.max(0.).sqrt();
+                let diff = sphere - h.depth / (ss as f32);
+                let retain = 1. - coverage * ease(-smoothing, smoothing, diff);
+                if retain >= 1. {
+                    continue;
+                }
+                for value in pixel {
+                    *value = (*value as f32 * retain + 0.5) as u8;
+                }
+            }
+        }
+    });
 }
 pub fn paint(pic: &mut Pixmap, r: &Rig, portrait: bool) {
     let side = pic.width() as usize;

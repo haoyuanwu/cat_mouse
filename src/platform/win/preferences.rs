@@ -1,6 +1,6 @@
 //! A normal, non-modal Win32 settings window. Its DIB, fonts and preview
 //! surfaces are allocated only while it is visible.
-use super::super::settings::{Align, Input, Key, Page, CLOSE, HEIGHT, WIDTH};
+use super::super::settings::{Align, Input, Key, Page, CLOSE, HEIGHT, QUICK_MENU, WIDTH};
 use super::*;
 
 const NAME: &str = "Mewstep.Desktop.Settings.1";
@@ -117,7 +117,9 @@ unsafe fn signal(h: HWND, cmd: u16, changed: bool, playing: bool) {
         hide(h);
         return;
     }
-    if cmd != 0 {
+    if cmd == QUICK_MENU {
+        pending(|q| q.menu = true);
+    } else if cmd != 0 {
         pending(|q| {
             // Dragging a slider can send many updates during one pump.
             if cmd >= OPACITY && q.options.last().is_some_and(|&id| id >= OPACITY) {
