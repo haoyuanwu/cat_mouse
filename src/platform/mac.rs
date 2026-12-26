@@ -538,7 +538,10 @@ impl Host {
         }
         let size = s.toy_radius() * YARN_CANVAS;
         let n = (size * self.toy_backing).round() as u32;
-        let ball = if self.winding != Some(s.toy.frame) || self.ball.width() != n {
+        let ball = if self.winding != Some(s.toy.frame)
+            || self.ball.width() != n
+            || self.toy.pts != size
+        {
             if self.ball.width() != n {
                 self.ball = Pixmap::new(n, n).unwrap();
             }
@@ -730,18 +733,19 @@ impl Host {
         // A background app cannot reliably hide other apps’ cursors. Keep the real hotspot
         // unobstructed and place the optional winding beside it using a passive panel.
         if s.prefs.yarn_cursor {
-            let n = (self.backing * 32.).round().max(32.) as u32;
-            let x = if p.x + 30. > s.bounds.right {
-                -14.
+            let size = 32. * s.prefs.yarn_scale(1.);
+            let n = (self.backing * size).round() as u32;
+            let x = if p.x + size > s.bounds.right {
+                -0.5
             } else {
-                16.
+                0.5
             };
-            let y = if p.y + 30. > s.bounds.bottom {
-                -13.
+            let y = if p.y + size > s.bounds.bottom {
+                -0.5
             } else {
-                15.
+                0.5
             };
-            let image = if n != self.yarn_px {
+            let image = if n != self.yarn_px || self.decoration.pts != size {
                 let mut pix = Pixmap::new(n, n).unwrap();
                 art::yarn_cursor(&mut pix);
                 self.yarn_px = n;
@@ -749,8 +753,13 @@ impl Host {
             } else {
                 None
             };
-            self.decoration
-                .show(p + pt(x, y), 32., n, image.as_ref().map(|i| i.data()), 1.);
+            self.decoration.show(
+                p + pt(x, y) * size,
+                size,
+                n,
+                image.as_ref().map(|i| i.data()),
+                1.,
+            );
         } else {
             self.decoration.hide();
         }

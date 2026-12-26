@@ -242,7 +242,7 @@ impl Page {
                 pix
             })
             .collect();
-        let mut ball = Pixmap::new(80, 80).unwrap();
+        let mut ball = Pixmap::new(120, 120).unwrap();
         art::yarn(&mut ball, Default::default());
         Self {
             prefs,
@@ -673,7 +673,9 @@ impl Page {
             "丢个毛线球",
             self.prefs.desktop_yarn,
         );
-        b.picture(&self.ball, 102., 446., 34., 1.);
+        // At the largest setting the winding still fits the 40-point row.
+        let span = 30. * self.prefs.yarn_scale(1.);
+        b.picture(&self.ball, 129. - span * 0.5, 463. - span * 0.5, span, 1.);
         self.toggle(b, HIDE, 27., 508., 218., "桌面跟随", !self.hidden);
     }
     pub fn draw(&mut self, scale: f32) -> Drawing {

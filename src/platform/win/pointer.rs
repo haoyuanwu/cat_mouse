@@ -68,22 +68,36 @@ fn guard()->std::io::Result<Child>{
     child.stdin.as_mut().unwrap().write_all(b"A")?;
     Ok(child)
 }
-struct Active{backup:HCURSOR,watcher:Child}
-impl Active{
-    fn install()->AppResult<Self>{
-        let size=unsafe{GetSystemMetrics(SM_CXCURSOR)}.clamp(32,256)as u32;
-        let icon=make(size)?;
-        let mut watcher=match guard(){
-            Ok(w)=>w,Err(e)=>{unsafe{DestroyCursor(icon);}return Err(format!("无法启用光标恢复保护 · {e}"));}
-        };
-        let backup=match original(){
-            Ok(b)=>b,Err(e)=>{
-                unsafe{DestroyCursor(icon);}let _=watcher.stdin.take().unwrap().write_all(b"C");let _=watcher.wait();return Err(e);
-            }
-        };
-        let active=Self{backup,watcher};
-        if unsafe{SetSystemCursor(icon,OCR_NORMAL)}==0{return Err(os_err("Windows 无法更换普通箭头"));}
-        Ok(active)
+struct Active {
+    backup: HCURSOR,
+    watcher: Child,
+    base_px: f32,
+    pixels: u32,
+}
+impl Active {
+    fn new() -> AppResult<Self> {
+        // The cat's scale already includes its monitor DPI. Read the unscaled
+        // system size once, before replacing the user's cursor.
+        let base_px = unsafe { GetSystemMetricsForDpi(SM_CXCURSOR, 96) }.clamp(32, 256) as f32;
+        let backup = original()?;
+        let watcher = guard().map_err(|e| {
+            unsafe { DestroyCursor(backup); }
+            format!("无法启用光标恢复保护 · {e}")
+        })?;
+        Ok(Self { backup, watcher, base_px, pixels: 0 })
+    }
+    fn resize(&mut self, scale: f32) -> AppResult<()> {
+        // Even dimensions keep the pixel hotspot at the yarn's center.
+        let pixels = (self.base_px * scale * 0.5).round().clamp(8., 128.) as u32 * 2;
+        if self.pixels == pixels {
+            return Ok(());
+        }
+        let icon = make(pixels)?;
+        if unsafe { SetSystemCursor(icon, OCR_NORMAL) } == 0 {
+            return Err(os_err("Windows 无法更换普通箭头"));
+        }
+        self.pixels = pixels;
+        Ok(())
     }
 }
 impl Drop for Active{
@@ -98,9 +112,20 @@ impl Drop for Active{
 #[derive(Default)]
 pub(super) struct Pointer(Option<Active>);
 impl Pointer{
-    pub(super) fn set(&mut self,enabled:bool)->AppResult<()>{
-        if !enabled{self.0=None;}
-        else if self.0.is_none(){self.0=Some(Active::install()?);}
+    pub(super) fn set(&mut self, scale: Option<f32>) -> AppResult<()> {
+        let Some(scale) = scale else {
+            self.0 = None;
+            return Ok(());
+        };
+        // Reuse the original backup and guard across appearance changes.
+        let active = match &mut self.0 {
+            Some(active) => active,
+            None => self.0.insert(Active::new()?),
+        };
+        if let Err(e) = active.resize(scale) {
+            self.0 = None;
+            return Err(e);
+        }
         Ok(())
     }
     pub(super) fn check(&mut self)->AppResult<()>{

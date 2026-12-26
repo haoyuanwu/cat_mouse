@@ -22,6 +22,7 @@
     let cfg={...defaults};
     try {Object.assign(cfg,JSON.parse(localStorage.getItem(storageKey)||'{}'));} catch{}
     if(!Number.isInteger(cfg.cat)||cfg.cat<0||cfg.cat>3)cfg.cat=0;
+    cfg.size=Number.isFinite(+cfg.size)?clamp(+cfg.size,55,135):defaults.size;
     const persist=()=>{try{localStorage.setItem(storageKey,JSON.stringify(cfg));}catch{}};
     const names=['蓝猫','狸花','布偶','奶牛猫'];
     const titles=['待机','散步','奔跑','坐下','加载','趴下','睡觉','醒来','左爪拍地','右爪拍地','双爪拍地','转晕摔倒','呼噜转圈','伸懒腰','喵喵叫','翻滚','拖图标'];
@@ -105,8 +106,6 @@
     const demo={clip:1,dir:2,rate:1,frame:0,playing:!cfg.calm,elapsed:0,bones:false};
     const carousel={idx:0,at:0,until:0};
     const winding=document.createElement('canvas');
-    render(winding,0,0,0,0,32,16);
-    arena.style.setProperty('--winding','url("'+winding.toDataURL()+'") 16 16, default');
     function say(text){
         $('toast').textContent=text;$('toast').classList.add('show');
         clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),1250);
@@ -115,10 +114,16 @@
         if(gallery)return;
         const w=arena.clientWidth,h=arena.clientHeight;
         const span=Math.min(w*.34,h*.30,Math.max(160,innerHeight*.206));
-        spriteSize=Math.round(span*cfg.size/100);
+        const zoom=cfg.size/100;
+        spriteSize=Math.max(1,Math.round(span*zoom));
         canvasSize=clamp(Math.round(spriteSize*Math.min(devicePixelRatio,1.45)),112,510);
-        core.resize(w,h,spriteSize,cfg.speed,+cfg.calm);
+        core.resize(w,h,spriteSize,cfg.speed,+cfg.calm,zoom);
         pet.style.width=pet.style.height=spriteSize+'px';
+        const hotspot=Math.round(16*zoom);
+        if(winding.width!==hotspot*2){
+            render(winding,0,0,0,0,hotspot*2,16);
+            arena.style.setProperty('--winding','url("'+winding.toDataURL()+'") '+hotspot+' '+hotspot+', default');
+        }
         const ballSize=Math.round(core.prop(8)*core.prop(13));
         ball.style.width=ball.style.height=ballSize+'px';
         render(ball.firstElementChild,0,0,0,core.prop(7),Math.max(90,ballSize*2),8);

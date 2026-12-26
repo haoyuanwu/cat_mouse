@@ -7,6 +7,7 @@ struct Play {
     ball: Yarn,
     rect: Bounds,
     size: f32,
+    ball_radius: f32,
     goal: Point,
     last_ball: Option<YarnFrame>,
     ball_revision: u32,
@@ -28,6 +29,7 @@ impl Play {
                 bottom: 600.,
             },
             size: 300.,
+            ball_radius: 300. * 0.078,
             goal: pt(400., 300.),
             last_ball: None,
             ball_revision: 0,
@@ -52,11 +54,8 @@ impl Play {
         self.ball.place(pt(w * 0.75, h * 0.74));
         self.ball.cancel();
     }
-    fn radius(&self) -> f32 {
-        (self.size * 0.078).clamp(17., 33.)
-    }
     fn step(&mut self, dt: f32) -> u32 {
-        let radius = self.radius();
+        let radius = self.ball_radius;
         if self.ball.held {
             self.ball.tick(dt, self.goal, self.rect, radius);
         }
@@ -102,7 +101,7 @@ fn session<R>(f: impl FnOnce(&mut Play) -> R) -> R {
     APP.with(|s| f(&mut s.borrow_mut()))
 }
 #[no_mangle]
-pub extern "C" fn resize(w: f32, h: f32, px: f32, speed: f32, calm: u32) {
+pub extern "C" fn resize(w: f32, h: f32, px: f32, speed: f32, calm: u32, zoom: f32) {
     session(|app| {
         let changed = app.rect.width() != w || app.rect.height() != h;
         app.rect = Bounds {
@@ -111,6 +110,15 @@ pub extern "C" fn resize(w: f32, h: f32, px: f32, speed: f32, calm: u32) {
             right: w.max(1.),
             bottom: h.max(1.),
         };
+        let old_radius = app.ball_radius;
+        let zoom = if zoom.is_finite() && zoom > 0. {
+            zoom
+        } else {
+            1.
+        };
+        // Clamp the default size to the viewport before applying the slider.
+        // Otherwise the ball stays fixed at the lower limit on small screens.
+        app.ball_radius = (px * 0.078 / zoom).clamp(17., 33.) * zoom;
         app.size = px;
         app.pet.speed_factor = speed;
         app.pet.reduced = calm != 0;
@@ -120,6 +128,8 @@ pub extern "C" fn resize(w: f32, h: f32, px: f32, speed: f32, calm: u32) {
         if changed {
             app.center();
             app.place_toy();
+        } else if old_radius != app.ball_radius {
+            app.ball.fit(app.rect, old_radius, app.ball_radius);
         }
     });
 }
@@ -148,12 +158,15 @@ pub extern "C" fn interact(kind: u32, arg: f32) {
         2 => a.pet.cue(Clip::from_id(arg as u8)),
         3 => {
             a.pet.press_at(0, a.goal);
-            let center = a.ball.hit_center(a.goal, a.radius()).unwrap_or(a.ball.pos);
-            a.ball.grab_at(a.goal, center);
+            let center = a
+                .ball
+                .hit_center(a.goal, a.ball_radius)
+                .unwrap_or(a.ball.pos);
+            a.ball.grab_at(a.goal, center, a.pet.scale);
         }
         4 => {
             if a.ball.held {
-                let tap = a.ball.release_at(a.goal, 1. / 60., a.rect, a.radius());
+                let tap = a.ball.release_at(a.goal, 1. / 60., a.rect, a.ball_radius);
                 a.pet.release_on_yarn(a.goal, tap);
             }
         }
@@ -208,7 +221,7 @@ pub extern "C" fn prop(n: u32) -> f32 {
             5 => a.ball.pos.x,
             6 => a.ball.pos.y,
             7 => a.ball_revision as f32,
-            8 => a.radius(),
+            8 => a.ball_radius,
             9 => u8::from(f.reverse) as f32,
             10 => f.aim as f32,
             11 => f.lift as f32,
@@ -216,7 +229,7 @@ pub extern "C" fn prop(n: u32) -> f32 {
             13 => YARN_CANVAS,
             14 => u8::from(a.ball.visible) as f32,
             15 => u8::from(a.ball.held) as f32,
-            17 => u8::from(a.ball.hit_center(a.goal, a.radius()).is_some()) as f32,
+            17 => u8::from(a.ball.hit_center(a.goal, a.ball_radius).is_some()) as f32,
             16 => match a.composition.layer {
                 art::CatLayer::Behind => 3.,
                 art::CatLayer::InFront => 5.,
@@ -244,7 +257,7 @@ pub extern "C" fn pixels(
     flags: u32,
 ) -> *const u8 {
     session(|s| {
-        let n = n.clamp(24, 1024);
+        let n = n.clamp(if flags & 16 != 0 { 16 } else { 24 }, 1024);
         if s.scratch.width() != n {
             s.scratch = Pixmap::new(n, n).unwrap();
         }

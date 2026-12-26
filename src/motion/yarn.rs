@@ -113,6 +113,7 @@ pub struct Yarn {
     contact: Point,
     incoming: Point,
     pressing: f32,
+    drag_distance: f32,
     dragging: bool,
     squeeze_speed: f32,
     settling: bool,
@@ -152,13 +153,25 @@ impl Yarn {
     }
     pub fn resize(&mut self, factor: f32) {
         self.previous_center = None;
+        self.last_pads = None;
+        // Keep the same spot on the winding under the pointer. A resize
+        // itself must not be sampled as a flick or a moving paw.
+        if self.held {
+            self.pos = self.pos + self.offset * (factor - 1.);
+        }
         self.offset = self.offset * factor;
         self.contact = self.contact * factor;
         self.vel = self.vel * factor;
         self.incoming = self.incoming * factor;
     }
+    pub(crate) fn fit(&mut self, bounds: Bounds, old_radius: f32, radius: f32) {
+        if radius != old_radius {
+            self.resize(radius / old_radius);
+        }
+        self.pos = bounds.clamp(self.pos, radius, radius);
+    }
     pub fn grab(&mut self, p: Point) {
-        self.grab_at(p, self.pos);
+        self.grab_at(p, self.pos, 1.);
     }
     /// The compositor may still be showing the preceding frame when the
     /// mouse-down arrives. Only allow a short, one-frame correction.
@@ -176,13 +189,16 @@ impl Yarn {
         }
         self.previous_center.filter(|c| (*c - p).len() <= r)
     }
-    pub(crate) fn grab_at(&mut self, p: Point, center: Point) {
+    pub(crate) fn grab_at(&mut self, p: Point, center: Point, input_scale: f32) {
         if self.held || !self.visible {
             return;
         }
         self.held = true;
         self.dragging = false;
         self.origin = p;
+        // The cat and toy must agree on when a tap becomes a drag, including
+        // at the smallest and largest appearance settings.
+        self.drag_distance = DRAG_DISTANCE * input_scale;
         self.offset = center - p;
         self.contact = center - p;
         self.previous_center = None;
@@ -202,7 +218,7 @@ impl Yarn {
 
     fn hold(&mut self, p: Point, dt: f32, bounds: Bounds, r: f32) {
         let scale = r / YARN_RADIUS;
-        self.dragging |= (p - self.origin).len() >= DRAG_DISTANCE * scale;
+        self.dragging |= (p - self.origin).len() >= self.drag_distance;
         if !self.dragging {
             // A quick tap keeps the winding in motion. Ease a rolling ball
             // into a longer grip within half a radius of the initial touch.
@@ -264,7 +280,7 @@ impl Yarn {
             return false;
         }
         // The OS may coalesce all motion between press and release in one frame.
-        if (p - self.origin).len() >= DRAG_DISTANCE * r / YARN_RADIUS && !self.dragging
+        if (p - self.origin).len() >= self.drag_distance && !self.dragging
             || self.dragging && (bounds.clamp(p + self.offset, r, r) - self.pos).len() > 0.01
         {
             self.hold(p, elapsed.clamp(1. / 180., 0.05), bounds, r);

@@ -228,7 +228,7 @@ pub fn portrait(pix: &mut Pixmap, cat: u8) {
     let r = Rig::new(Frame::new(cat, Clip::Idle, 0, 0));
     body::paint(pix, &r, true);
 }
-/// A 32-DIP cursor with a 17-DIP winding. The center mark is the native hit point.
+/// The cursor scales with the cat. Its center mark is the native hit point.
 pub fn yarn_cursor(pix: &mut Pixmap) {
     pix.fill(tiny_skia::Color::TRANSPARENT);
     let mut b = Board::new(pix);

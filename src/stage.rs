@@ -5,6 +5,7 @@ use tiny_skia::Pixmap;
 
 // The canvas includes room for the extended tail and rotating limbs.
 pub const SIZES: [u32; 5] = [116, 156, 196, 244, 310];
+const DEFAULT_SIZE: u8 = 1;
 pub const LEVELS: [u8; 5] = [0, 20, 40, 70, 100];
 pub const HIDE: u16 = 1;
 pub const TOY: u16 = 2;
@@ -50,7 +51,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             cat: 0,
-            size: 1,
+            size: DEFAULT_SIZE,
             opacity: 100,
             volume: 0,
             speed: 1,
@@ -105,6 +106,11 @@ impl Prefs {
         (SIZES[self.size as usize] as f32 * dpi)
             .round()
             .clamp(64., 640.) as u32
+    }
+    /// Relative to the original small cat at 100% display scaling. Use the
+    /// rendered span so that the high-DPI pixel cap also applies to the yarn.
+    pub fn yarn_scale(&self, dpi: f32) -> f32 {
+        self.pixels(dpi) as f32 / SIZES[DEFAULT_SIZE as usize] as f32
     }
 }
 #[derive(Clone, Debug)]
@@ -271,7 +277,13 @@ impl Stage {
                 self.pet.change_cat(self.prefs.cat);
                 self.hidden = false;
             }
-            SIZE..=44 => self.prefs.size = (id - SIZE) as u8,
+            SIZE..=44 => {
+                let old_radius = self.toy_radius();
+                self.prefs.size = (id - SIZE) as u8;
+                self.size = self.prefs.pixels(self.scale) as f32;
+                self.pet.span = self.size;
+                self.fit_toy(old_radius);
+            }
             SPEED..=132 => self.prefs.speed = (id - SPEED) as u8,
             AUTO_REST..=142 => self.prefs.rest = (id - AUTO_REST) as u8,
             VOLUME..=64 => {
@@ -305,17 +317,21 @@ impl Stage {
         self.toy.place(b.clamp(first, margin, margin));
     }
     pub fn set_toy_screen(&mut self, bounds: Bounds, scale: f32) {
-        if let Some((_, old)) = self.toy_screen {
-            if scale != old {
-                self.toy.resize(scale / old);
-            }
+        if self.toy_screen.is_some_and(|old| old != (bounds, scale)) {
+            let old_radius = self.toy_radius();
             self.toy_screen = Some((bounds, scale));
-            let r = self.toy_radius();
-            self.toy.pos = bounds.clamp(self.toy.pos, r, r);
+            self.fit_toy(old_radius);
+        }
+    }
+    fn fit_toy(&mut self, old_radius: f32) {
+        if let Some((bounds, _)) = self.toy_screen {
+            self.toy.fit(bounds, old_radius, self.toy_radius());
         }
     }
     pub fn toy_radius(&self) -> f32 {
-        YARN_RADIUS * self.toy_screen.map_or(self.scale, |(_, scale)| scale)
+        // The ball may remain on a different display from the pointer.
+        let dpi = self.toy_screen.map_or(self.scale, |(_, scale)| scale);
+        YARN_RADIUS * self.prefs.yarn_scale(dpi)
     }
     pub fn composition(&self) -> art::Composition {
         art::Composition::new(&self.pet, &self.toy, self.toy_radius())
@@ -336,7 +352,7 @@ impl Stage {
                 .toy
                 .hit_center(p, self.toy_radius())
                 .unwrap_or(self.toy.pos);
-            self.toy.grab_at(p, center);
+            self.toy.grab_at(p, center, self.scale);
         }
     }
     pub fn release_toy(&mut self, p: Point, elapsed: f32) {

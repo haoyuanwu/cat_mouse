@@ -1179,7 +1179,9 @@ pub fn run() -> AppResult<()> {
                 tray.listen(!stop);
                 paused = stop;
             }
-            if let Err(e) = pointer.set(!stop && stage.prefs.yarn_cursor) {
+            let yarn_scale =
+                (!stop && stage.prefs.yarn_cursor).then(|| stage.prefs.yarn_scale(stage.scale));
+            if let Err(e) = pointer.set(yarn_scale) {
                 stage.prefs.yarn_cursor = false;
                 error(&e);
             }
