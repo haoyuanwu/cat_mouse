@@ -1,0 +1,6 @@
+/target/
+/dist/
+/.local/
+*.pdb
+.DS_Store
+__pycache__/

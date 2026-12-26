@@ -1,0 +1,20 @@
+const {chromium}=require('playwright-core');
+const {pathToFileURL}=require('node:url');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const url=pathToFileURL(path.join(root,'dist','Mewstep.html')).href;
+const out=n=>path.join(root,'target','proofs',n);
+(async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ const p=await browser.newPage({viewport:{width:1280,height:860}});
+ p.on('pageerror',e=>console.log('ERROR',e.message));
+ await p.goto(url+'#x');await p.waitForTimeout(700);
+ await p.screenshot({path:out('square-play.png')});
+ await p.goto(url+'#x-sheet');await p.waitForTimeout(700);
+ await p.screenshot({path:out('square-sheet.png')});
+ await p.goto(url+'#play');await p.waitForTimeout(700);
+ await p.locator('.note').click({button:'right'});await p.waitForTimeout(250);
+ await p.screenshot({path:out('note-menu.png')});
+ console.log('done');
+ await browser.close();
+})().catch(e=>{console.error(e);process.exitCode=1;});

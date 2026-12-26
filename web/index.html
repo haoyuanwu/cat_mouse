@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ebebeb">
+<link rel="icon" href="data:image/png;base64,__ICON__">
+<title>爪爪跟班 · Mewstep</title>
+<style>__STYLE__</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+<symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor" stroke="none"/><path d="M15 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+<symbol id="i-quiet" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor" stroke="none"/><path d="m16 9 6 6m-6 0 6-6"/></symbol>
+<symbol id="i-prefs" viewBox="0 0 24 24"><path d="M4 7h4m5 0h7M4 17h7m5 0h4"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="13.5" cy="17" r="2.5"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l12-7Z" fill="currentColor"/></symbol>
+<symbol id="i-hold" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" stroke-width="2.8"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="i-paw" viewBox="0 0 24 24"><path d="M7.7 13.1c2.8-5.1 6.4-5.1 9.1 0 4.7 4.7 1.4 9-2.7 7.3-1.7-.8-2.9-.8-4.5 0-4.5 1.7-6.8-3.2-1.9-7.3Z" fill="currentColor" stroke="none"/><g fill="currentColor" stroke="none"><ellipse cx="4" cy="9" rx="2.1" ry="3.1" transform="rotate(-24 4 9)"/><ellipse cx="9" cy="5" rx="2.2" ry="3.1"/><ellipse cx="15.5" cy="5" rx="2.2" ry="3.1"/><ellipse cx="20.4" cy="9" rx="2.1" ry="3.1" transform="rotate(24 20.4 9)"/></g></symbol>
+</svg>
+    <header class="bar">
+    <a class="brand" href="#play" title="回到游乐场"><img alt="" src="data:image/png;base64,__ICON__">爪爪跟班</a>
+    <nav><a href="#play" id="to-play">游乐场</a><a href="#sheet" id="to-sheet">动作图鉴</a></nav>
+    <nav id="sq-tabs" role="group" aria-label="方图视图" hidden>
+        <button type="button" data-tab="play">游乐场</button>
+        <button type="button" data-tab="sheet">动作图鉴</button>
+        <button type="button" data-tab="mechanism">机制</button>
+    </nav>
+    <div class="bar-tools">
+        <div class="choices" id="cats" role="group" aria-label="切换猫咪"></div>
+        <div class="knobs">
+            <button class="circle" id="mute" aria-label="开关声音"><svg><use href="#i-speaker"/></svg></button>
+            <button class="circle" id="settings" title="设置" aria-label="设置" aria-expanded="false" aria-controls="options"><svg><use href="#i-prefs"/></svg></button>
+        </div>
+    </div>
+    <section id="options" class="pop" aria-label="游乐场设置" hidden>
+        <div class="row"><strong>游乐场设置</strong><button id="dismiss" class="small-btn" aria-label="关闭设置"><svg><use href="#i-close"/></svg></button></div>
+        <label>猫咪大小 <output id="size-value"></output><input id="size" type="range" min="55" max="135" step="5" value="100"></label>
+        <label>音量 <output id="volume-value"></output><input id="volume" type="range" min="0" max="100" step="1" value="50"></label>
+        <div class="row"><span>跟随速度</span><select id="speed"><option value="0.62">悠闲</option><option value="1">自然</option><option value="1.65">敏捷</option></select></div>
+        <label class="row">减少动态效果<input id="calm" type="checkbox"></label>
+        <label class="row">保留系统箭头<input id="pointer" type="checkbox"></label>
+        <div class="row"><span>方图模式</span><button id="square-btn" class="pill" aria-pressed="false">1:1 截图分享</button></div>
+        <button id="reset" class="subtle">恢复默认设置</button>
+    </section>
+</header>
+<main id="play">
+    <div id="arena" tabindex="0" aria-label="移动鼠标让猫咪跟随，点击拍地，滚动翻滚，拖动毛线球">
+        <canvas id="pet" aria-hidden="true"></canvas>
+        <button id="ball" title="拖动毛线球" aria-label="拖动毛线球"><canvas aria-hidden="true"></canvas></button>
+        <div id="notes"></div>
+    </div>
+    <div id="toast" role="status"></div>
+    <div id="dock" role="group" aria-label="试试这些动作"></div>
+</main>
+<main id="gallery" hidden>
+    <section class="stage">
+        <div class="screen">
+            <div id="platform"></div>
+            <canvas id="scene" aria-label="动作预览"></canvas>
+        </div>
+        <div class="control">
+            <div id="clips" role="group" aria-label="选择动作"></div>
+            <div class="row transport">
+                <button id="prev" class="circle" aria-label="上一帧" title="上一帧"><svg style="transform:rotate(180deg)"><use href="#i-next"/></svg></button>
+                <button id="run" class="circle" aria-label="暂停" title="暂停"><svg><use href="#i-hold"/></svg></button>
+                <button id="next" class="circle" aria-label="下一帧" title="下一帧"><svg><use href="#i-next"/></svg></button>
+                <output id="count"></output>
+                <button id="save" class="circle" title="保存当前帧为透明 PNG" aria-label="保存当前帧"><svg><use href="#i-save"/></svg></button>
+            </div>
+            <input aria-label="当前帧" type="range" id="scrub" min="0" value="0">
+            <div class="play-tools">
+                <div id="dirs" role="group" aria-label="朝向"></div>
+                <div class="advanced">
+                    <div id="rates" role="group" aria-label="播放速度"></div>
+                    <button id="bones" class="pill" aria-pressed="false">显示骨架</button>
+                </div>
+            </div>
+        </div>
+    </section>
+    <section id="strips" aria-label="逐帧动作表"></section>
+</main>
+<div id="context" class="pop" role="menu" hidden></div>
+<dialog id="reader">
+    <div class="row"><h1 id="filename"></h1><button class="small-btn" id="close-note" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+    <div id="paper"></div>
+</dialog>
+<p id="boot" role="status">小猫正在伸懒腰…</p>
+<noscript>请启用 JavaScript 后打开游乐场。</noscript>
+<script>const bytes = "__WASM__";</script>
+<script>__JS__</script>
+</body>
+</html>

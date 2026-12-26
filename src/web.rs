@@ -1,0 +1,299 @@
+//! Small, dependency-free WebAssembly ABI. All pixels, poses, and mouse behavior are shared with the desktop host.
+use crate::{art, motion::*};
+use std::cell::RefCell;
+use tiny_skia::Pixmap;
+struct Play {
+    pet: Pet,
+    ball: Yarn,
+    rect: Bounds,
+    size: f32,
+    goal: Point,
+    grabbed: bool,
+    toy_time: f32,
+    scratch: Pixmap,
+    current: Frame,
+    revision: u32,
+    lift: f32,
+}
+impl Play {
+    fn new() -> Self {
+        Self {
+            pet: Pet::new(pt(400., 300.)),
+            ball: Yarn::default(),
+            rect: Bounds {
+                left: 0.,
+                top: 0.,
+                right: 800.,
+                bottom: 600.,
+            },
+            size: 300.,
+            goal: pt(400., 300.),
+            grabbed: false,
+            toy_time: 0.,
+            current: Frame::default(),
+            revision: 0,
+            lift: 0.,
+            scratch: Pixmap::new(64, 64).unwrap(),
+        }
+    }
+    fn center(&mut self) {
+        let middle = pt(self.rect.width() * 0.5, self.rect.height() * 0.51);
+        self.pet.reset(middle);
+        self.goal = middle + self.pet.ground_shift() + self.pet.reach();
+        self.pet.reset(self.goal);
+        self.pet.pos = middle;
+        self.lift = 0.;
+        self.grabbed = false;
+        self.toy_time = 0.;
+    }
+    fn throw(&mut self) {
+        let (w, h) = (self.rect.width(), self.rect.height());
+        self.ball.place(pt(w * 0.75, h * 0.74));
+        self.grabbed = false;
+        self.toy_time = 0.;
+    }
+    fn radius(&self) -> f32 {
+        (self.size * 0.078).clamp(17., 33.)
+    }
+    fn step(&mut self, dt: f32) -> u32 {
+        let radius = self.radius();
+        self.ball.tick(dt, self.goal, self.rect, radius);
+        self.toy_time -= dt;
+        self.pet.hold_active = self.ball.held;
+        self.pet.hold_up = if self.ball.held {
+            ((self.pet.ground().y - self.ball.pos.y) / (self.size * 0.52)).clamp(0., 1.)
+        } else {
+            self.lift.min(0.13).max(self.pet.drag_height(self.goal))
+        };
+        if matches!(self.pet.clip, Clip::Drag | Clip::Roll) {
+            self.toy_time = 0.;
+        }
+        let aim = if self.ball.held || self.toy_time > 0. {
+            self.ball.pos
+        } else {
+            self.goal
+        };
+        let target = self.pet.follow_point(dt, aim);
+        let inset = (self.rect.width().min(self.rect.height()) * 0.3).min(self.size * 0.39);
+        let dest = if self.pet.clip == Clip::Drag {
+            self.rect.clamp(
+                target,
+                inset.min(self.size * 0.16),
+                inset.min(self.size * 0.25),
+            )
+        } else {
+            self.rect.clamp(target, inset, inset)
+        };
+        self.pet.tick(dt, dest);
+        let hand = self.pet.ground() + self.pet.reach() * 0.83;
+        if !self.pet.primary_down()
+            && !matches!(self.pet.clip, Clip::Drag | Clip::Roll)
+            && !self.pet.clip.strike()
+            && self.ball.bat(hand, self.size * 0.08 + radius)
+        {
+            self.pet.cue(if self.pet.pos.x < self.ball.pos.x {
+                Clip::Right
+            } else {
+                Clip::Left
+            });
+        }
+        let next = self.pet.frame();
+        if self.current != next {
+            self.current = next;
+            self.revision = (self.revision + 1) % 1_000_000;
+        }
+        self.pet.take_sound().map_or(0, |s| s as u32)
+    }
+}
+thread_local! {static APP:RefCell<Play>=RefCell::new(Play::new());}
+fn session<R>(f: impl FnOnce(&mut Play) -> R) -> R {
+    APP.with(|s| f(&mut s.borrow_mut()))
+}
+#[no_mangle]
+pub extern "C" fn resize(w: f32, h: f32, px: f32, speed: f32, calm: u32) {
+    session(|app| {
+        let changed = app.rect.width() != w || app.rect.height() != h;
+        app.rect = Bounds {
+            left: 0.,
+            top: 0.,
+            right: w.max(1.),
+            bottom: h.max(1.),
+        };
+        app.size = px;
+        app.pet.speed_factor = speed;
+        app.pet.reduced = calm != 0;
+        app.pet.scale = (px / 300.).clamp(0.55, 1.5);
+        app.pet.rest_delay = 1.30;
+        app.pet.span = px;
+        if changed {
+            app.center();
+            app.throw();
+        }
+    });
+}
+#[no_mangle]
+pub extern "C" fn select_cat(id: u32, quiet: u32) {
+    session(|app| {
+        if quiet != 0 {
+            app.pet.cat = (id as u8).min(3);
+        } else {
+            app.pet.change_cat(id as u8);
+        }
+    });
+}
+#[no_mangle]
+pub extern "C" fn point(x: f32, y: f32, down: u32) {
+    session(|s| {
+        s.goal = pt(x, y);
+        s.pet.sample(s.goal, !s.grabbed && down != 0);
+    });
+}
+#[no_mangle]
+pub extern "C" fn interact(kind: u32, arg: f32) {
+    session(|a| match kind {
+        0 => {
+            a.toy_time = 0.;
+            a.pet.press(arg as u8);
+        }
+        1 => {
+            a.toy_time = 0.;
+            a.pet.wheel(0., -arg);
+        }
+        2 => a.pet.cue(Clip::from_id(arg as u8)),
+        3 => {
+            a.ball.grab(a.goal);
+            a.grabbed = true;
+            a.pet.cue(Clip::Stretch);
+        }
+        4 => {
+            if a.grabbed {
+                a.ball.release();
+                a.toy_time = 1.65;
+                a.grabbed = false;
+                a.pet.cue(Clip::Both);
+            }
+        }
+        5 => {
+            a.center();
+            a.throw();
+        }
+        6 => {
+            a.center();
+            a.ball.place(a.goal + pt(a.size * 0.26, -a.size * 0.05));
+            a.toy_time = 2.25;
+            a.ball.vel = pt(a.size * 0.58, -a.size * 0.23);
+            a.pet.cue(Clip::Stretch);
+        }
+        7 => a.center(),
+        8 => a.pet.sample(a.goal, false),
+        9 => a.lift = arg.clamp(0., 1.),
+        10 => {
+            a.toy_time = 0.;
+            a.pet.press_at(arg as u8, a.goal);
+        }
+        11 => {
+            a.pet.release_at(a.goal, true);
+            a.lift = 0.;
+        }
+        _ => {}
+    });
+}
+#[no_mangle]
+pub extern "C" fn step(dt: f32) -> u32 {
+    session(|s| s.step(dt))
+}
+#[no_mangle]
+pub extern "C" fn wheel2(dx: f32, dy: f32) {
+    session(|a| {
+        a.toy_time = 0.;
+        a.pet.wheel(dx, -dy);
+    })
+}
+#[no_mangle]
+pub extern "C" fn prop(n: u32) -> f32 {
+    session(|a| {
+        let f = a.current;
+        match n {
+            0 => a.pet.pos.x,
+            1 => a.pet.pos.y,
+            2 => f.clip as u8 as f32,
+            3 => f.dir as f32,
+            4 => f.index as f32,
+            5 => a.ball.pos.x,
+            6 => a.ball.pos.y,
+            7 => a.ball.angle,
+            8 => a.radius(),
+            9 => u8::from(f.reverse) as f32,
+            10 => f.aim as f32,
+            11 => f.lift as f32,
+            12 => a.revision as f32,
+            _ => 0.,
+        }
+    })
+}
+#[no_mangle]
+pub extern "C" fn frames(clip: u32) -> u32 {
+    Clip::from_id(clip as u8).frames() as u32
+}
+#[no_mangle]
+pub extern "C" fn duration(clip: u32) -> f32 {
+    Clip::from_id(clip as u8).duration()
+}
+#[no_mangle]
+pub extern "C" fn pixels(
+    cat: u32,
+    clip: u32,
+    dir: u32,
+    index: u32,
+    n: u32,
+    flags: u32,
+) -> *const u8 {
+    session(|s| {
+        let n = n.clamp(24, 1024);
+        if s.scratch.width() != n {
+            s.scratch = Pixmap::new(n, n).unwrap();
+        }
+        let mut f = Frame::new(cat as u8, Clip::from_id(clip as u8), dir as u8, index as u8);
+        f.reverse = flags & 2 != 0;
+        f.aim = ((flags >> 5) & 3) as u8;
+        f.lift = ((flags >> 7) & 3) as u8;
+        if flags & 512 != 0 {
+            f = s.current;
+        }
+        if flags & 4 != 0 {
+            art::portrait(&mut s.scratch, f.cat);
+        } else if flags & 8 != 0 {
+            art::yarn(&mut s.scratch, 0.);
+        } else if flags & 16 != 0 {
+            art::yarn_cursor(&mut s.scratch);
+        } else {
+            art::draw(&mut s.scratch, f, flags & 1 != 0);
+        }
+        for c in s.scratch.data_mut().chunks_exact_mut(4) {
+            let a = c[3] as u32;
+            if a > 0 && a < 255 {
+                for v in c.iter_mut().take(3) {
+                    *v = (((*v as u32) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        s.scratch.data().as_ptr()
+    })
+}
+fn wav(n: u32) -> &'static [u8] {
+    match n {
+        1 => Sound::Meow,
+        2 => Sound::Chirp,
+        3 => Sound::Pat,
+        _ => Sound::Purr,
+    }
+    .data()
+}
+#[no_mangle]
+pub extern "C" fn sound_ptr(n: u32) -> *const u8 {
+    wav(n).as_ptr()
+}
+#[no_mangle]
+pub extern "C" fn sound_len(n: u32) -> usize {
+    wav(n).len()
+}

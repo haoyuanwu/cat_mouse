@@ -1,0 +1,58 @@
+[package]
+name = "mewstep"
+version = "0.1.0"
+edition = "2021"
+description = "爪爪跟班 · original interactive desktop kittens"
+default-run = "mewstep"
+publish = false
+
+[lib]
+name = "mewstep_core"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "mewstep"
+path = "src/main.rs"
+
+[features]
+default = []
+studio = ["tiny-skia/png-format"]
+
+[dependencies]
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio",
+  "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security",
+  "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std", "NSString", "NSData", "NSGeometry", "NSObject", "NSDate", "NSRunLoop", "NSArray", "NSTimer", "NSNotification", "objc2-core-foundation", "block2"
+] }
+
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std", "NSApplication", "NSRunningApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel",
+  "NSResponder", "NSWindow", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSSound",
+  "NSScreen", "NSColor", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSImageView", "NSView",
+  "NSButton", "NSControl", "NSButtonCell", "NSCell", "NSUserInterfaceValidation", "NSGraphics",
+  "NSTextField", "NSFont",
+  "block2", "objc2-core-foundation"
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
