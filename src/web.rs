@@ -195,6 +195,7 @@ pub extern "C" fn interact(kind: u32, arg: f32) {
             a.pet.release_at(a.goal, true);
             a.lift = 0.;
         }
+        12 => a.pet.end_wheel(),
         _ => {}
     });
 }

@@ -181,7 +181,7 @@ fn roll_follows_only_pointer_travel_and_reverses_with_no_jump() {
         let pinned = s.pet.pos;
         let origin = p;
         for j in 0..300 {
-            if j % 13 == 0 {
+            if j % 3 == 0 {
                 let old = s.pet.frame().pose();
                 if j < 140 {
                     s.scroll(120.);
@@ -200,18 +200,28 @@ fn roll_follows_only_pointer_travel_and_reverses_with_no_jump() {
             if j > 7 {
                 assert!((pose.root.pivot_y - 22.).abs() < 0.01);
                 let change = diff(prev, pose.root.pitch);
-                assert!((0.14..0.30).contains(&change), "phase jumped {change}");
+                let expected = if j % 3 == 0 { PI / 2. } else { 0. };
+                assert!((change - expected).abs() < 0.001, "phase jumped {change}");
             }
             assert!((s.pet.pos - (pinned + (p - origin))).len() < 0.01);
             prev = pose.root.pitch;
         }
-        // The roll may finish its current revolution before untucking.
+        // Angular inertia must not carry the cat past the pointer.
         let mut ticks = 0;
-        while s.pet.clip == Clip::Roll && ticks < 60 {
+        let mut coast = 0.;
+        while s.pet.clip == Clip::Roll && ticks < 61 {
+            if ticks < 12 {
+                p = p + ray(i, 8) * 3.;
+            }
             s.step(1. / 60., p, false);
+            let pitch = s.pet.frame().pose().root.pitch;
+            coast += diff(prev, pitch);
+            prev = pitch;
+            assert!((s.pet.pos - (pinned + (p - origin))).len() < 0.01);
             ticks += 1;
         }
-        assert!(ticks < 60);
+        assert!((18..=60).contains(&ticks));
+        assert!(coast > PI / 2.);
         play(&mut s, &mut p, Point::default(), 0.48, 60, false);
         assert_eq!(s.pet.clip, Clip::Idle, "dir {i}");
         assert!((s.pet.ground() + s.pet.reach() - p).len() < 1.);

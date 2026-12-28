@@ -4,11 +4,11 @@
 
 ![蓝猫、狸花、布偶和奶牛猫](assets/cats.png)
 
-[下载 macOS 安装包](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.2/Mewstep-mac.dmg) · [下载 Windows 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.1/Mewstep.exe) · [设计和实现](docs/design.md)
+[下载 macOS 安装包](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.dmg) · [下载 Windows 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.1/Mewstep.exe) · [设计和实现](docs/design.md)
 
 ## 安装与设置
 
-- macOS 12 及以上版本支持 Apple 芯片和 Intel。打开 [Mewstep-mac.dmg](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.2/Mewstep-mac.dmg)，将 Mewstep 拖入「应用程序」，再从「应用程序」启动。也可下载 [ZIP 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.2/Mewstep-mac.zip)。升级时先从菜单栏退出旧版，替换应用后会保留已有设置。当前构建未使用 Apple Developer ID 签名，未经过公证，系统可能阻止直接打开。
+- macOS 12 及以上版本支持 Apple 芯片和 Intel。打开 [Mewstep-mac.dmg](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.dmg)，将 Mewstep 拖入「应用程序」，再从「应用程序」启动。也可下载 [ZIP 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.zip)。升级时先从菜单栏退出旧版，替换应用后会保留已有设置。当前构建未使用 Apple Developer ID 签名，未经过公证，系统可能阻止直接打开。
 - Windows 直接打开 [Mewstep.exe](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.1/Mewstep.exe)。左键点任务栏托盘的猫咪，或再次打开程序，进入设置。右键点托盘猫咪可打开快捷菜单。托盘图标暂时不可用时，程序会自动重试。也可以再次打开程序，在设置页底部用「快捷菜单」切换功能或退出。
 - 普通启动会显示设置主页。在命令后加 `--background` 可以仅启动桌面猫。关闭设置不会退出主程序。需要退出时，使用托盘或菜单栏的「退出爪爪跟班」。
 - 「外观与声音」可换猫、调大小、不透明度、音量和毛线球光标。不透明度可在 10% 到 100% 之间连续调整。点击左侧的猫咪预览可以看到一次拍地。
@@ -27,7 +27,7 @@
 | 左键长按 | 约 250 毫秒后保持伸爪，松开收爪 |
 | 按住左键拖动 | 移动约 4 个逻辑像素后，猫在图标上方随拖动方向转身，前爪伸出，后腿跟步。停下时保持朝向，放下时不补拍 |
 | 右键、中键 | 右爪拍地、双爪拍地 |
-| 滚轮上下或触控板横向滚动 | 鼠标静止时原地翻滚，移动鼠标时边滚边跟随。反向时从当前角度往回滚，停滚后完成本圈再起身 |
+| 滚轮上下或触控板横向滚动 | 普通滚轮每格 90°，连续 4 格转一圈。松手后小猫会沿原方向逐渐减速，慢滚约 0.3 秒、快滚最多 1 秒，随后平滑起身。反向滚动立即换向，移动鼠标时小猫会边滚边跟随 |
 | 小幅慢摇 | 呼噜并转圈 |
 | 快速往返大幅甩动 | 连续猛摇两三次触发转晕摔倒，各方向均可，冷却 10 秒。拖动过程中不触发 |
 | 停下，再轻移或快速移走 | 转身、坐下、趴下、睡觉。轻移伸懒腰，快速移走直接跟上 |

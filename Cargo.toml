@@ -1,6 +1,6 @@
 [package]
 name = "mewstep"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "爪爪跟班 · original interactive desktop kittens"
 default-run = "mewstep"

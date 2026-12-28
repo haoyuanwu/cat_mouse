@@ -197,7 +197,10 @@
     const coords=e=>{const r=arena.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];};
     function move(e){const [x,y]=coords(e);core.point(x,y,+(e.pointerType!=='touch' && (e.buttons&1)!==0 && e.type!=='pointerdown'));}
     function finish(e){
-        if(e.pointerType==='touch')touches.delete(e.pointerId);
+        if(e.pointerType==='touch'){
+            if(touches.size===2&&touches.has(e.pointerId))call(12);
+            touches.delete(e.pointerId);
+        }
         clearTimeout(holdTimer);
         if(e.pointerId===pointer){
             if(e.type==='pointerup'){
@@ -251,7 +254,10 @@
     arena.onauxclick=e=>e.preventDefault();
     arena.addEventListener('wheel',e=>{
         if(e.ctrlKey||e.metaKey)return;
-        e.preventDefault();core.wheel2(e.deltaX||0,e.deltaY||0);
+        e.preventDefault();
+        // One typical wheel detent is three lines or 120 wheel units.
+        const unit=e.deltaMode===WheelEvent.DOM_DELTA_LINE?40:e.deltaMode===WheelEvent.DOM_DELTA_PAGE?120:1;
+        core.wheel2((e.deltaX||0)*unit,(e.deltaY||0)*unit);
     },{passive:false});
     window.addEventListener('blur',()=>{call(11);pointer=null;touches.clear();clearTimeout(holdTimer);});
     function drawPlay(dt,now){

@@ -246,83 +246,109 @@ impl Sound {
 pub const ROLL_TUCK: u8 = 7;
 pub const ROLL_LOOP: u8 = 36;
 pub const ROLL_RISE: u8 = 9;
+
+/// Native hosts normalize one wheel detent to 120 units, retaining fractional input.
+pub const WHEEL_NOTCH: f32 = 120.;
+const WHEEL_TURN: f32 = 4. * WHEEL_NOTCH;
+// Keep the tuck aligned with the first 60 degrees, including fractional input.
+const WHEEL_TUCK_DISTANCE: f32 = WHEEL_TURN / 6.;
+// A mechanical wheel has no release event. Allow a short gap between detents
+// before coasting, counted inside the total time from the last input.
+const WHEEL_GAP: f32 = 0.05;
+const WHEEL_SPEED_WINDOW: f32 = 0.125;
+const WHEEL_SLOW: f32 = WHEEL_NOTCH / WHEEL_TURN / WHEEL_SPEED_WINDOW;
+const WHEEL_FAST: f32 = 8.; // turns per second
+const WHEEL_COAST_MIN: f32 = 0.30;
+const WHEEL_COAST_MAX: f32 = 1.;
+
 #[derive(Debug)]
 struct WheelSpin {
     // Track the gesture from the current pose. Wheel ticks only affect the
     // phase, so reversing the wheel cannot reset the mouse offset.
     center: Point,
     cursor: Point,
-    // Signed turns in screen coordinates, positive clockwise. Keep fractional turns on reversal.
-    phase: f32,
+    // Keep the signed distance in wheel units so four detents wrap exactly.
+    distance: f32,
+    pending: f32,
     direction: f32,
-    rate: f32,
+    speed: f32,
     quiet: f32,
+    released: bool,
     curl: f32,
-    landing: bool,
     side: f32,
 }
 impl WheelSpin {
-    fn new(delta: f32, yaw: f32, center: Point, cursor: Point) -> Self {
+    fn new(delta: f32, yaw: f32, center: Point, cursor: Point, pitch: f32) -> Self {
+        let side = if yaw.sin() < -0.01 { -1. } else { 1. };
         Self {
             center,
             cursor,
-            phase: 0.,
+            distance: pitch * side / TAU * WHEEL_TURN,
+            pending: -delta,
             direction: -delta.signum(),
-            rate: 1.87,
+            speed: 0.,
             quiet: 0.,
+            released: false,
             curl: 0.,
-            landing: false,
-            side: if yaw.sin() < -0.01 { -1. } else { 1. },
+            side,
         }
     }
     fn target(&self, cursor: Point) -> Point {
         self.center + (cursor - self.cursor)
     }
     fn push(&mut self, delta: f32) {
+        if self.direction != -delta.signum() {
+            self.speed = 0.;
+        }
         self.direction = -delta.signum();
-        self.rate = (1.87 + 0.52 * (1. - self.quiet / 0.22).clamp(0., 1.)).max(self.rate * 0.92);
-        self.quiet = 0.;
-        self.landing = false;
+        self.pending -= delta;
+        self.released = false;
+    }
+    fn phase(&self) -> f32 {
+        self.distance / WHEEL_TURN
     }
     fn pose(&self) -> (u8, bool) {
         let left = self.direction < 0.;
-        let index = if self.landing {
-            ROLL_TUCK + ROLL_LOOP + ((1. - self.curl) * f32::from(ROLL_RISE - 1)).round() as u8
-        } else if self.curl < 1. {
+        let index = if self.curl < 1. {
             (self.curl * f32::from(ROLL_TUCK)).round() as u8
         } else {
-            let k = (self.phase * self.direction).rem_euclid(1.);
+            let k = (self.phase() * self.direction).rem_euclid(1.);
             ROLL_TUCK + ((k * f32::from(ROLL_LOOP)).round() as u8) % ROLL_LOOP
         };
         (index, left)
     }
-    fn advance(&mut self, mut dt: f32) -> bool {
-        self.quiet += dt;
-        if self.landing {
-            self.curl = (self.curl - dt / 0.135).max(0.);
-            return self.curl > 0.;
-        }
-        if self.curl < 1. {
-            let wind_time = ((1. - self.curl) * 0.10).min(dt);
-            self.curl = (self.curl + wind_time / 0.10).min(1.);
-            if self.curl > 0.99999 {
-                self.curl = 1.;
-            }
-            dt -= wind_time;
-        }
-        if dt <= 0. {
+    fn rotate(&mut self, delta: f32) {
+        self.distance = (self.distance + delta) % WHEEL_TURN;
+        self.curl = (self.curl + delta.abs() / WHEEL_TUCK_DISTANCE).min(1.);
+    }
+    fn advance(&mut self, dt: f32) -> bool {
+        let delta = std::mem::take(&mut self.pending);
+        if delta != 0. {
+            // Only real input contributes to release speed. Weight recent motion
+            // by elapsed time, so a lone detent feels the same at any frame rate.
+            let recent = self.speed * (-(self.quiet + dt) / WHEEL_SPEED_WINDOW).exp();
+            self.speed = (recent + delta.abs() / WHEEL_TURN / WHEEL_SPEED_WINDOW).min(WHEEL_FAST);
+            self.direction = delta.signum();
+            self.quiet = 0.;
+            self.rotate(delta);
             return true;
         }
-        let step = dt * self.rate * self.direction;
-        let next = self.phase + step;
-        let boundary = !(0.0..1.0).contains(&next);
-        if boundary && self.quiet >= 0.39 {
-            self.landing = true;
-            self.phase = 0.;
-        } else {
-            self.phase = next.rem_euclid(1.);
+        if self.speed == 0. {
+            return false;
         }
-        true
+        let intensity = ((self.speed - WHEEL_SLOW) / (WHEEL_FAST - WHEEL_SLOW)).clamp(0., 1.);
+        let duration = WHEEL_COAST_MIN + (WHEEL_COAST_MAX - WHEEL_COAST_MIN) * intensity;
+        let gap = if self.released { 0. } else { WHEEL_GAP };
+        let coast = duration - gap;
+        // Carry half the measured speed into the glide, then brake quadratically.
+        // Integrate over this frame so the final angle is independent of the timer.
+        let remaining = |t: f32| ((duration - t) / coast).clamp(0., 1.).powi(3);
+        let step = remaining(self.quiet) - remaining(self.quiet + dt);
+        self.quiet += dt;
+        self.rotate(self.direction * WHEEL_TURN * self.speed * 0.5 * coast / 3. * step);
+        // Rounding 60 or 120 frame intervals can leave a fraction of a
+        // microsecond. Don't hold a motionless pose for an extra frame.
+        duration - self.quiet > 0.00001
     }
 }
 
@@ -716,8 +742,8 @@ impl Pet {
             self.age / clip.duration()
         };
         let mut pose = if let Some(spin) = &self.spin {
-            let mut q = poses::roll_cycle(spin.phase * spin.side, spin.curl);
-            q.root.yaw += delta_angle(self.yaw, spin.side * PI * 0.5) * ease(spin.curl);
+            let mut q = poses::roll_cycle(spin.phase() * spin.side, 1.);
+            q.root.yaw += delta_angle(self.yaw, spin.side * PI * 0.5);
             q
         } else if clip.locomotion() && !self.manual {
             self.gait_pose()
@@ -784,9 +810,16 @@ impl Pet {
             }
         }
         if let Some(blend) = &self.transition {
-            pose = blend
-                .from
-                .blend(pose, ease((self.time - blend.start) / blend.duration));
+            if let Some(spin) = &self.spin {
+                // Blend the tuck while preserving the exact wheel angle.
+                let pitch = pose.root.pitch;
+                pose = blend.from.blend(pose, ease(spin.curl));
+                pose.root.pitch = pitch;
+            } else {
+                pose = blend
+                    .from
+                    .blend(pose, ease((self.time - blend.start) / blend.duration));
+            }
         }
         pose
     }
@@ -1054,7 +1087,12 @@ impl Pet {
         self.tail_lag = smooth(self.tail_lag, self.gait.turn, 11., dt);
     }
     pub fn wheel(&mut self, dx: f32, dy: f32) {
-        if self.reduced || self.primary.is_some() || (dx == 0. && dy == 0.) {
+        if self.reduced
+            || self.primary.is_some()
+            || !dx.is_finite()
+            || !dy.is_finite()
+            || (dx == 0. && dy == 0.)
+        {
             return;
         }
         // Vertical deltas use Windows' convention (up is positive).
@@ -1063,7 +1101,22 @@ impl Pet {
             spin.push(dominant);
         } else {
             self.cue(Roll);
-            self.spin = Some(WheelSpin::new(dominant, self.yaw, self.pos, self.pointer));
+            // A new gesture can interrupt the rise. Resume at the visible angle.
+            let pitch = self.transition.as_ref().map_or(0., |t| t.from.root.pitch);
+            self.spin = Some(WheelSpin::new(
+                dominant,
+                self.yaw,
+                self.pos,
+                self.pointer,
+                pitch,
+            ));
+        }
+    }
+    /// Finger lift skips the wheel gap, even when batched with the last delta.
+    /// Repeated native end events must not restart the glide.
+    pub fn end_wheel(&mut self) {
+        if let Some(spin) = &mut self.spin {
+            spin.released = true;
         }
     }
     /// Preserve the in-progress turn or wheel phase across a monitor boundary.
@@ -1362,11 +1415,11 @@ impl Pet {
         let dt = elapsed.clamp(0., 0.16);
         self.time += dt;
         self.idle_for += dt;
-        if self
-            .transition
-            .as_ref()
-            .is_some_and(|b| self.time >= b.start + b.duration)
-        {
+        if self.transition.as_ref().is_some_and(|b| {
+            self.spin
+                .as_ref()
+                .map_or(self.time >= b.start + b.duration, |s| s.curl >= 1.)
+        }) {
             self.transition = None;
         }
         let tracked = std::mem::take(&mut self.tracked);
@@ -1515,7 +1568,7 @@ impl Pet {
         }
         if let Some(spin) = &mut self.spin {
             self.idle_for = 0.;
-            if spin.advance(dt) {
+            if !self.reduced && spin.advance(dt) {
                 return;
             }
             self.start(Idle);
@@ -1669,10 +1722,12 @@ mod tests {
         assert!(p.frame().reverse);
         p.tick(0.15, p.pos);
         p.wheel(0., -30.);
-        for _ in 0..6 {
+        assert_eq!(p.clip, Roll);
+        assert!(!p.frame().reverse);
+        for _ in 0..8 {
             p.tick(0.05, p.pos);
         }
-        assert_eq!(p.clip, Roll);
+        assert_eq!(p.clip, Idle);
     }
     #[test]
     fn drag_requires_distance_and_releases_at_rest() {
@@ -1693,49 +1748,189 @@ mod tests {
         assert_eq!(p.clip, Idle);
     }
     #[test]
-    fn wheel_is_continuous_and_reverses_in_place() {
-        for interval in [1, 4, 12, 21] {
+    fn wheel_keeps_quarter_turns_between_close_detents_and_reverses_in_place() {
+        for hz in [30, 60, 120, 240] {
+            let dt = 1. / hz as f32;
             let mut p = Pet::new(pt(0., 0.));
-            let mut wraps = 0;
-            let mut last = ROLL_TUCK;
-            for i in 0..360 {
-                if i % interval == 0 {
-                    p.wheel(0., -120.);
-                }
-                p.tick(1. / 60., p.pos);
-                let f = p.frame();
-                assert_eq!(f.clip, Roll);
-                if i > 7 {
-                    assert!(
-                        (ROLL_TUCK..ROLL_TUCK + ROLL_LOOP).contains(&f.index),
-                        "{interval} {i} {f:?}"
-                    );
-                    if f.index < last {
-                        wraps += 1;
+            let mut pitch = 0.;
+            for sign in [-1., 1.] {
+                let mut turn = 0.;
+                for _ in 0..4 {
+                    p.wheel(0., sign * WHEEL_NOTCH);
+                    assert_eq!(p.frame().reverse, sign > 0.);
+                    p.tick(dt, p.pos);
+                    let first = p.frame();
+                    let rotation = delta_angle(pitch, first.pose().root.pitch);
+                    assert!((rotation + sign * PI / 2.).abs() < 0.0001);
+                    assert_eq!(first.pose().root.pivot_y, 22.);
+                    turn += rotation;
+                    pitch = first.pose().root.pitch;
+                    for _ in 0..hz / 20 {
+                        p.tick(dt, p.pos);
+                        assert_eq!(p.frame(), first, "drift between detents at {hz} Hz");
                     }
-                    assert_ne!(f.index, last);
                 }
-                last = f.index;
-            }
-            assert!(wraps >= 10);
-            assert_eq!(p.pos, pt(0., 0.));
-            let angle = p.spin.as_ref().unwrap().phase;
-            p.wheel(0., 120.);
-            assert_eq!(p.spin.as_ref().unwrap().phase, angle);
-            assert!(p.frame().reverse);
-            for i in 0..126 {
-                if i % 10 == 0 {
-                    p.wheel(0., 120.);
-                }
-                p.tick(1. / 60., p.pos);
+                assert!((turn + sign * TAU).abs() < 0.001);
             }
             assert_eq!(p.pos, pt(0., 0.));
-            for _ in 0..80 {
-                p.tick(1. / 60., p.pos);
+        }
+    }
+
+    #[test]
+    fn wheel_speed_tracks_distance_and_event_frequency() {
+        let run = |units: f32, interval: usize, parts: usize| {
+            let mut pet = Pet::new(Point::default());
+            let mut angle = 0.;
+            let mut prev = 0.;
+            for frame in 0..120 {
+                if frame % interval == 0 {
+                    for _ in 0..parts {
+                        pet.wheel(units / parts as f32, 0.);
+                    }
+                }
+                pet.tick(1. / 120., pet.pos);
+                let pitch = pet.frame().pose().root.pitch;
+                angle += delta_angle(prev, pitch);
+                prev = pitch;
             }
+            angle
+        };
+        let slow = run(12., 4, 1);
+        assert!((slow - 3. * PI / 2.).abs() < 0.001);
+        assert!((run(24., 4, 1) - slow * 2.).abs() < 0.001);
+        assert!((run(12., 1, 1) - slow * 4.).abs() < 0.001);
+        assert!((run(12., 4, 8) - slow).abs() < 0.001);
+    }
+
+    // Measure actual pose changes, including the last fraction of the turn
+    // captured by the transition to idle. Unwrap each frame across full turns.
+    fn measure_glide(p: &mut Pet, hz: usize) -> (f32, f32) {
+        let dt = 1. / hz as f32;
+        let direction = if p.frame().reverse { -1. } else { 1. };
+        let mut ticks = 0;
+        let mut angle = 0.;
+        let mut last = PI;
+        while p.clip == Roll {
+            assert!(ticks < hz, "roll did not finish at {hz} Hz");
+            let before = p.frame().pose().root.pitch;
+            p.tick(dt, p.pos);
+            let step = delta_angle(before, p.frame().pose().root.pitch) * direction;
+            assert!(step >= -0.00001, "glide reversed at {hz} Hz");
+            if ticks as f32 * dt >= WHEEL_GAP + dt {
+                assert!(step <= last + 0.00001, "glide accelerated at {hz} Hz");
+            }
+            last = step;
+            angle += step;
+            ticks += 1;
+        }
+        assert_eq!(p.clip, Idle);
+        (ticks as f32 * dt, angle)
+    }
+
+    #[test]
+    fn wheel_coasts_for_a_bounded_time_independent_of_frame_rate() {
+        for hz in [30, 60, 120, 240] {
+            for sign in [-1., 1.] {
+                let roll = |notches: f32| {
+                    let mut p = Pet::new(Point::default());
+                    p.wheel(0., sign * notches * WHEEL_NOTCH);
+                    p.tick(1. / hz as f32, p.pos);
+                    measure_glide(&mut p, hz)
+                };
+                let (slow, small) = roll(1.);
+                let (fast, large) = roll(4.);
+                assert!((slow - 0.30).abs() < 0.00001);
+                assert!((fast - 1.).abs() < 0.00001);
+                assert!((small.to_degrees() - 30.).abs() < 0.01);
+                assert!((large.to_degrees() - 456.).abs() < 0.01);
+                assert_eq!(roll(40.), (fast, large));
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_glide_tracks_recent_input_and_yields_to_reversal() {
+        let dt = 1. / 120.;
+        let burst = |interval: usize, parts: usize| {
+            let mut p = Pet::new(Point::default());
+            for i in 0..8 {
+                if i > 0 {
+                    for _ in 1..interval {
+                        p.tick(dt, p.pos);
+                    }
+                }
+                for _ in 0..parts {
+                    p.wheel(0., -WHEEL_NOTCH / parts as f32);
+                }
+                p.tick(dt, p.pos);
+            }
+            p
+        };
+        let slow = measure_glide(&mut burst(6, 1), 120);
+        let fast = measure_glide(&mut burst(1, 1), 120);
+        assert!(slow.0 < fast.0 && slow.1 < fast.1);
+        assert_eq!(slow, measure_glide(&mut burst(6, 8), 120));
+
+        let mut braking = burst(1, 1);
+        for _ in 0..40 {
+            braking.wheel(0., -1.);
+            braking.tick(dt, braking.pos);
+        }
+        let (time, angle) = measure_glide(&mut braking, 120);
+        assert!(time < 0.31 && angle < PI / 6.);
+
+        let mut p = burst(1, 1);
+        p.tick(0.12, p.pos);
+        let mid = p.frame().pose().root.pitch;
+        p.wheel(0., WHEEL_NOTCH);
+        p.tick(dt, p.pos);
+        assert!((delta_angle(mid, p.frame().pose().root.pitch) + PI / 2.).abs() < 0.001);
+        let (time, angle) = measure_glide(&mut p, 120);
+        assert!(time < 0.31 && (angle - PI / 6.).abs() < 0.001);
+    }
+
+    #[test]
+    fn wheel_rises_by_the_shortest_path_after_coasting() {
+        for notches in [0.05, 0.5, 1., 1.9, 2., 2.1, 3., 4., -1., -3.] {
+            let mut p = Pet::new(Point::default());
+            p.wheel(0., -notches * WHEEL_NOTCH);
+            p.tick(1. / 60., p.pos);
+            assert!(measure_glide(&mut p, 60).1 > 0.);
+            let mut last = delta_angle(0., p.frame().pose().root.pitch).abs();
+            for _ in 0..10 {
+                p.tick(1. / 60., p.pos);
+                let angle = delta_angle(0., p.frame().pose().root.pitch).abs();
+                assert!(angle <= last + 0.0001 && last - angle < 0.7);
+                last = angle;
+            }
+            assert!(last < 0.001);
             assert_eq!(p.clip, Idle);
         }
     }
+
+    #[test]
+    fn gesture_end_keeps_the_last_delta_and_allows_reentry_during_rise() {
+        let mut p = Pet::new(Point::default());
+        p.wheel(0., -WHEEL_NOTCH);
+        p.end_wheel();
+        p.tick(1. / 60., p.pos);
+        assert_eq!(p.clip, Roll);
+        assert!((p.frame().pose().root.pitch - PI / 2.).abs() < 0.001);
+        p.tick(1. / 60., p.pos);
+        assert!(p.frame().pose().root.pitch > PI / 2.);
+        p.end_wheel();
+        let (remaining, _) = measure_glide(&mut p, 60);
+        assert!(remaining <= 0.30);
+        let end = p.frame().pose().root.pitch;
+        p.tick(0.05, p.pos);
+        let mid = p.frame().pose().root.pitch;
+        assert!(mid > 0. && mid < end);
+        p.wheel(0., WHEEL_NOTCH / 2.);
+        assert!((p.frame().pose().root.pitch - mid).abs() < 0.001);
+        p.tick(1. / 60., p.pos);
+        assert!((p.frame().pose().root.pitch - mid + PI / 4.).abs() < 0.001);
+    }
+
     #[test]
     fn shake_intensity() {
         for (dist, y, expect) in [

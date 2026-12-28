@@ -35,8 +35,37 @@ struct Events {
     release: bool,
     wheel: f32,
     wheel_x: f32,
+    wheel_ended: bool,
     hide_ball: bool,
 }
+
+fn wheel_input(
+    x: f32,
+    y: f32,
+    precise: bool,
+    phase: NSEventPhase,
+    momentum: NSEventPhase,
+) -> Option<(Point, bool)> {
+    // The shared motion engine handles coasting. Ignore AppKit's momentum
+    // deltas so a trackpad flick cannot drive the same glide twice.
+    if !momentum.is_empty() {
+        return momentum
+            .contains(NSEventPhase::Began)
+            .then_some((Point::default(), true));
+    }
+    let ended = phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled);
+    if !ended && x == 0. && y == 0. {
+        return None;
+    }
+    // AppKit reports points for a trackpad, line increments for a conventional wheel.
+    let unit = if precise {
+        WHEEL_NOTCH / 60.
+    } else {
+        WHEEL_NOTCH
+    };
+    Some((pt(-x, y) * unit, ended))
+}
+
 fn post(change: impl FnOnce(&mut Events)) {
     EVENTS.with(|inbox| {
         let mut e = inbox.get();
@@ -298,12 +327,17 @@ impl Listeners {
                 }
                 NSEventType::LeftMouseUp => post(|q| q.release = true),
                 NSEventType::ScrollWheel => {
-                    let y = event.scrollingDeltaY() as f32;
-                    let x = event.scrollingDeltaX() as f32;
-                    if y.abs() + x.abs() > 0.01 {
+                    if let Some((delta, ended)) = wheel_input(
+                        event.scrollingDeltaX() as f32,
+                        event.scrollingDeltaY() as f32,
+                        event.hasPreciseScrollingDeltas(),
+                        event.phase(),
+                        event.momentumPhase(),
+                    ) {
                         post(|q| {
-                            q.wheel += y;
-                            q.wheel_x -= x;
+                            q.wheel += delta.y;
+                            q.wheel_x += delta.x;
+                            q.wheel_ended = ended;
                         });
                     }
                 }
@@ -692,6 +726,9 @@ impl Host {
             if q.wheel != 0. || q.wheel_x != 0. {
                 s.scroll2(q.wheel_x, q.wheel);
             }
+            if q.wheel_ended {
+                s.pet.end_wheel();
+            }
         }
         self.buttons = down;
         let dt = if q.grab.is_some()
@@ -811,4 +848,44 @@ pub fn run() -> ResultOf<()> {
         });
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_distinguishes_detents_and_fractional_trackpad_motion() {
+        let none = NSEventPhase::None;
+        assert_eq!(
+            wheel_input(0., -1., false, none, none),
+            Some((pt(0., -WHEEL_NOTCH), false))
+        );
+        assert_eq!(
+            wheel_input(0.5, 0., true, NSEventPhase::Changed, none),
+            Some((pt(-1., 0.), false))
+        );
+        assert_eq!(
+            wheel_input(0., 0., true, NSEventPhase::MayBegin, none),
+            None
+        );
+    }
+
+    #[test]
+    fn finger_lift_signals_release_without_forwarding_native_momentum() {
+        let none = NSEventPhase::None;
+        for phase in [NSEventPhase::Ended, NSEventPhase::Cancelled] {
+            assert_eq!(
+                wheel_input(0., 0., true, phase, none),
+                Some((pt(0., 0.), true))
+            );
+        }
+        assert_eq!(
+            wheel_input(0., 30., true, none, NSEventPhase::Began),
+            Some((pt(0., 0.), true))
+        );
+        for phase in [NSEventPhase::Changed, NSEventPhase::Ended] {
+            assert_eq!(wheel_input(20., -50., true, none, phase), None);
+        }
+    }
 }

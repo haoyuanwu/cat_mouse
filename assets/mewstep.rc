@@ -1,8 +1,8 @@
 #pragma code_page(65001)
 1 ICON "assets/mewstep.ico"
 1 VERSIONINFO
- FILEVERSION 0,1,2,0
- PRODUCTVERSION 0,1,2,0
+ FILEVERSION 0,1,3,0
+ PRODUCTVERSION 0,1,3,0
  FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -10,9 +10,9 @@ BEGIN
   BLOCK "080404B0"
   BEGIN
    VALUE "ProductName", "爪爪跟班 Mewstep\0"
-   VALUE "ProductVersion", "0.1.2\0"
+   VALUE "ProductVersion", "0.1.3\0"
    VALUE "FileDescription", "爪爪跟班 · 桌面猫咪\0"
-   VALUE "FileVersion", "0.1.2\0"
+   VALUE "FileVersion", "0.1.3\0"
    VALUE "OriginalFilename", "Mewstep.exe\0"
   END
  END
