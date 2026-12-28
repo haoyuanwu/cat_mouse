@@ -1,10 +1,12 @@
-"""Package both macOS slices into a universal Mewstep.app and a zip in dist/."""
+"""Package both macOS slices into a universal app, ZIP and optional installer DMG."""
 from pathlib import Path
+import json
 import os
 import sys
 import subprocess
 import plistlib
 import struct
+import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
@@ -79,7 +81,50 @@ def verify(archive):
     print("Mac package OK, arm64 + x86_64, AppKit, Mach-O signature records, Unix permissions")
 
 
+def make_dmg(app):
+    """The optional dmgbuild tool is only used on the packaging machine."""
+    import dmgbuild
+
+    destination = app.parent / "Mewstep-mac.dmg"
+    with tempfile.TemporaryDirectory(dir=app.parent) as folder:
+        background = Path(folder) / "installer.tiff"
+        image = Path(folder) / destination.name
+        subprocess.run(["xcrun", "swift", root / "tools/dmg_background.swift", background], check=True)
+        dmgbuild.build_dmg(str(image), "Mewstep", settings={
+            "format": "UDZO",
+            "files": [str(app)],
+            "symlinks": {"Applications": "/Applications"},
+            "icon": str(root / "assets/mewstep.icns"),
+            "background": str(background),
+            "window_rect": ((160, 160), (600, 320)),
+            "icon_size": 112,
+            "text_size": 14,
+            "icon_locations": {app.name: (148, 187), "Applications": (452, 187)},
+        }, lookForHiDPI=False)
+        subprocess.run(["hdiutil", "verify", "-quiet", image], check=True)
+        if "--verify" in sys.argv:
+            # Check the mounted copy too. Finder attributes added during image
+            # creation can invalidate an otherwise correctly signed app.
+            mount = Path(folder) / "mounted"
+            mount.mkdir()
+            subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                            "-mountpoint", mount, "-quiet", image], check=True)
+            try:
+                if os.readlink(mount / "Applications") != "/Applications":
+                    raise ValueError("Invalid Applications link")
+                subprocess.run(["codesign", "--verify", "--strict", "--all-architectures",
+                                mount / app.name], check=True)
+            finally:
+                subprocess.run(["hdiutil", "detach", "-quiet", mount], check=True)
+        image.replace(destination)
+    print(destination.name, destination.stat().st_size)
+
+
 def main():
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root
+    ))
+    version = next(p["version"] for p in metadata["packages"] if p["name"] == "mewstep")
     binary = fat([read_slice(arm, 0x0100000C), read_slice(x86, 0x01000007)])
 
     app = root / "dist" / "Mewstep.app"
@@ -101,8 +146,8 @@ def main():
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "Mewstep",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.1.1",
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": "3",
         "LSMinimumSystemVersion": "12.0",
         "LSUIElement": True,
         "NSHighResolutionCapable": True,
@@ -130,6 +175,8 @@ def main():
     tmp.replace(archive)
     print("universal bytes:", len(binary))
     print(archive.name, archive.stat().st_size)
+    if "--dmg" in sys.argv:
+        make_dmg(app)
 
 
 if __name__ == "__main__":

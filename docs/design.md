@@ -19,7 +19,7 @@
 「跟随与动作」中的开关默认开启。按鼠标和毛线球所在的显示器判断覆盖范围，忽略小型浮层和播放器控件。屏幕被普通大窗口覆盖时，不再检查它背后的全屏窗口。鼠标移回另一块普通桌面后，猫咪继续跟随，留在全屏画面上的毛线球仍会隐藏。
 
 - Windows 监视前台窗口及其覆盖范围的变化。检查时结合客户区、窗口样式和可见边框，排除桌面、任务栏、最小化及其他虚拟桌面的窗口。[GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect) 可能包含不可见的调整尺寸边框，因此无边框窗口还会查询 DWM 的可见边界。独占 Direct3D 游戏还会参考 [Windows 的全屏通知状态](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ne-shellapi-query_user_notification_state)，只作用于游戏所在的显示器。
-- macOS 综合 [AppKit 的全屏状态](https://developer.apple.com/documentation/appkit/nsapplication/currentsystempresentationoptions)和 [Core Graphics 的屏幕窗口信息](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo%28_%3A_%3A%29)。只读取几何范围、层级、透明度和所属进程，无需截屏。按显示器切换或定时刷新，避免逐帧查询窗口列表。
+- macOS 综合 [AppKit 的全屏状态](https://developer.apple.com/documentation/appkit/nsapplication/currentsystempresentationoptions)和 [Core Graphics 的屏幕窗口信息](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo%28_%3A_%3A%29)。只读取几何范围、层级、透明度和所属进程，无需截屏。遇到覆盖整屏且位于 Dock 层级的窗口时，核对所属应用的标识符。若为 `com.apple.dock`，继续检查下方的应用。同层的其他全屏窗口仍会触发隐藏。按显示器切换或定时刷新，避免逐帧查询窗口列表。
 - 全屏期间暂停猫咪的动画、鼠标监听和音效，恢复系统指针。退出时重新定位到鼠标处，忽略在全屏期间开始并尚未结束的按键。自动隐藏不会改写设置，也不会取消手动暂停。
 - Windows 在检查全屏前读取左键状态和待处理的按下事件。从普通桌面开始拖动时，当前屏幕只根据前台应用和独占游戏状态决定是否隐藏猫咪，忽略文件拖动预览。松手后保留约 140 毫秒，让系统撤掉临时图层。跨屏时重新判断目标屏幕，已进入全屏的应用不会因按下左键而唤回猫咪。
 

@@ -610,8 +610,15 @@ mod tests {
         s.command(CAT + 3, p);
         assert_eq!(s.pet.cat, 3);
         s.command(HIDE, p);
+        assert!(s.hidden);
+        // Near mode aligns the paws with the pointer.
+        assert!((s.pet.ground() + s.pet.reach() - p).len() < 0.001);
+        let paused = s.pet.pos;
         s.step(0.04, pt(900., 600.), false);
-        assert_eq!(s.pet.pos, p);
+        assert_eq!(s.pet.pos, paused);
+        s.command(HIDE, pt(900., 600.));
+        assert!(!s.hidden);
+        assert!((s.pet.ground() + s.pet.reach() - pt(900., 600.)).len() < 0.001);
     }
     #[test]
     fn handles_negative_coordinates() {
