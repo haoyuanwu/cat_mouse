@@ -4,12 +4,13 @@
 
 ![蓝猫、狸花、布偶和奶牛猫](assets/cats.png)
 
-[下载 macOS 安装包](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.dmg) · [下载 Windows 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.1/Mewstep.exe) · [设计和实现](docs/design.md)
+[Windows 安装版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-Setup.exe) · [Windows 免安装版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep.exe) · [macOS 安装包](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.dmg) · [设计和实现](docs/design.md)
 
 ## 安装与设置
 
 - macOS 12 及以上版本支持 Apple 芯片和 Intel。打开 [Mewstep-mac.dmg](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.dmg)，将 Mewstep 拖入「应用程序」，再从「应用程序」启动。也可下载 [ZIP 版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-mac.zip)。升级时先从菜单栏退出旧版，替换应用后会保留已有设置。当前构建未使用 Apple Developer ID 签名，未经过公证，系统可能阻止直接打开。
-- Windows 直接打开 [Mewstep.exe](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.1/Mewstep.exe)。左键点任务栏托盘的猫咪，或再次打开程序，进入设置。右键点托盘猫咪可打开快捷菜单。托盘图标暂时不可用时，程序会自动重试。也可以再次打开程序，在设置页底部用「快捷菜单」切换功能或退出。
+- Windows x64 用户可运行 [Mewstep-Setup.exe](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep-Setup.exe)，按向导为当前用户安装。安装后可从开始菜单启动，也可以选装桌面快捷方式。想直接运行可下载 [Mewstep.exe 免安装版](https://github.com/haoyuanwu/cat_mouse/releases/download/v0.1.3/Mewstep.exe)。两种版本共用设置。升级或卸载前请先从托盘退出旧版。两个文件均未进行代码签名，Windows 可能提示未知发布者。
+- Windows 上左键点任务栏托盘的猫咪，或再次打开程序，进入设置。右键点托盘猫咪可打开快捷菜单。托盘图标暂时不可用时，程序会自动重试。也可以再次打开程序，在设置页底部用「快捷菜单」切换功能或退出。
 - 普通启动会显示设置主页。在命令后加 `--background` 可以仅启动桌面猫。关闭设置不会退出主程序。需要退出时，使用托盘或菜单栏的「退出爪爪跟班」。
 - 「外观与声音」可换猫、调大小、不透明度、音量和毛线球光标。不透明度可在 10% 到 100% 之间连续调整。点击左侧的猫咪预览可以看到一次拍地。
 - 切换「猫咪大小」时，桌面毛球和已开启的毛线球光标会同步缩放。「小」档保留原来的尺寸。毛球靠近屏幕边缘时，放大后会自动向内挪，滚动方向和旋转进度都会保留。
@@ -60,7 +61,15 @@ rustup target add wasm32-unknown-unknown
 .\tools\build_windows.ps1
 ```
 
-使用 `-Launch` 可以更新并启动本目录的桌面版。如果旧版正在运行且没有指定该参数，构建结果保留在 `target/release/mewstep.exe`。
+需要同时打包 Windows x64 安装版和免安装版时，安装 [Inno Setup 7](https://jrsoftware.org/isinfo.php)，再运行下面的命令。
+
+```powershell
+.\tools\build_windows.ps1 -Installer
+```
+
+此命令会静态链接 C 运行库，输出 `dist/Mewstep-Setup.exe` 和 `dist/Mewstep.exe`。安装向导采用[当前用户安装模式](https://jrsoftware.org/inno-setup/documentation/topic_setup_privilegesrequired.htm)，支持简体中文和英文。
+
+使用 `-Launch` 可以更新并启动本目录的桌面版。如果免安装版正在运行且未指定该参数，脚本会保留正在使用的文件，并显示新程序的路径。安装包始终使用本次构建的程序。
 
 ### macOS
 
